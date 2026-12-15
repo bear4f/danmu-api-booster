@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import py_compile
 import shutil
 import socket
 import subprocess
@@ -42,7 +41,10 @@ def installed_commit():
 def validate(src):
     for name in os.listdir(os.path.join(src, "bin")):
         if name.endswith(".py"):
-            py_compile.compile(os.path.join(src, "bin", name), doraise=True, cfile=os.devnull)
+            path = os.path.join(src, "bin", name)
+            # 只做语法检查、不写 .pyc（Python 3.13 起不允许把 .pyc 写到 /dev/null）
+            with open(path, encoding="utf-8") as f:
+                compile(f.read(), path, "exec")
     man = json.load(open(os.path.join(src, "patches", "manifest.json"), encoding="utf-8"))["files"]
     for name, info in man.items():
         for v in info["variants"].values():
