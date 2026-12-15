@@ -242,4 +242,5 @@ if [ -n "${NEW_TOKEN:-}" ]; then
   if [ "${BIND:-}" = 127.0.0.1 ]; then echo "  端口只对本机开放：请在反代里把你的域名转发到 127.0.0.1:${PORT}，播放器里用域名地址。"; fi
 fi
 echo
-echo "  下一步：运行 danmu-booster notify 设置手机推送；danmu-booster help 查看全部命令。"
+if grep -qE '^NOTIFY=.' "$CONF"; then echo "  推送已设置。danmu-booster help 查看全部命令。"
+else echo "  下一步：运行 danmu-booster notify 设置手机推送；danmu-booster help 查看全部命令。"; fi
