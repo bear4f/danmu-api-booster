@@ -1,0 +1,45 @@
+name: 上游兼容性检查
+
+on:
+  schedule:
+    - cron: "17 0 * * *"   # 每天北京时间 08:17
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["patches/**", "compat.json", "ci/**", "bin/**"]
+  pull_request:
+    paths: ["patches/**", "compat.json", "ci/**", "bin/**"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 脚本语法检查
+        run: |
+          python3 -m py_compile bin/*.py ci/*.py tools/*.py
+          bash -n install.sh bin/danmu-booster
+          python3 -c "import json; json.load(open('patches/manifest.json')); json.load(open('compat.json'))"
+      - name: 和最新镜像对比
+        run: python3 ci/compat_check.py --out result.json ${{ github.event_name == 'pull_request' && '--strict' || '' }}
+      - name: 开 / 更新 / 关闭适配 issue
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+        run: python3 ci/report_issue.py result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compat-result
+          path: result.json

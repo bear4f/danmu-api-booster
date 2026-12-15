@@ -1,0 +1,15 @@
+{
+  "_说明": "脚本依赖的 danmu-api 日志字样。每天的兼容性检查会在新镜像源码里逐个查找；服务器自检也用这份清单。",
+  "anchors": [
+    {"desc": "请求地址日志", "text": "[server] request url: ", "affects": "自动修复、匹配纠错、保温（未配反代日志时）", "used_by": ["danmu-autofix.py", "boostconf.py"], "runtime": true},
+    {"desc": "客户端 IP 日志", "text": "[server] client ip: ", "affects": "自动修复、保温（区分播放器和本机请求）", "used_by": ["danmu-autofix.py", "danmu-warm.py", "boostconf.py"], "runtime": true},
+    {"desc": "匹配文件名日志", "text": "Processing anime match for query: ", "affects": "自动修复、保温", "used_by": ["danmu-autofix.py", "danmu-warm.py"], "runtime": true},
+    {"desc": "弹幕标题日志", "text": "[LogVar-API] comment title...", "affects": "自动修复（判断播放的是哪一集）", "used_by": ["danmu-autofix.py"], "runtime": false},
+    {"desc": "韩剧源搜索地址", "text": "api/search/s5", "affects": "韩剧源自愈", "used_by": ["danmu-autofix.py"], "runtime": false},
+    {"desc": "韩剧源失败日志", "text": "s5 与 TV 接口均无有效结果", "affects": "韩剧源自愈", "used_by": ["danmu-autofix.py"], "runtime": false},
+    {"desc": "韩剧源成功日志", "text": "搜索找到", "affects": "韩剧源自愈", "used_by": ["danmu-autofix.py"], "runtime": false}
+  ],
+  "env_keys": ["TOKEN", "SOURCE_ORDER", "MERGE_SOURCE_PAIRS", "AUTO_MATCH_MAPPING_TABLE", "SEARCH_CACHE_MINUTES", "VOD_REQUEST_TIMEOUT", "TENCENT_CONCURRENCY", "IQIYI_CONCURRENCY", "USE_BANGUMI_DATA", "TMDB_API_KEY"],
+  "version_file": "configs/globals.js",
+  "cache_animes_has_links": true
+}

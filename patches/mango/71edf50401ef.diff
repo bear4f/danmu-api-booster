@@ -1,0 +1,47 @@
+--- a/danmu_api/sources/mango.js
++++ b/danmu_api/sources/mango.js
+@@ -549,24 +549,30 @@
+     const segmentList = segmentResult.segmentList;
+     log("info", `[mango] 弹幕分段数量: ${segmentList.length}`);
+ 
+-    // 创建请求Promise数组
+-    const promises = [];
+-    for (const segment of segmentList) {
+-      promises.push(
+-        httpGet(segment.url, {
+-          headers: {
+-            "Content-Type": "application/json",
+-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+-          },
+-          retries: 1,
+-        })
+-      );
+-    }
++    // [并发补丁] 原来一次性同时发出全部分段请求（常见 100 个），和其他抓取叠加时会超过 LA 中转的连接上限，
++    // 部分请求卡到超时（5–10 秒）。改为最多 32 个同时进行的请求池，结果顺序与原来一致。
++    const __fetchOne = (segment) => httpGet(segment.url, {
++      headers: {
++        "Content-Type": "application/json",
++        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
++      },
++      retries: 1,
++    });
++    const __results = new Array(segmentList.length);
++    let __next = 0;
++    const __worker = async () => {
++      while (__next < segmentList.length) {
++        const __i = __next++;
++        try { __results[__i] = { status: "fulfilled", value: await __fetchOne(segmentList[__i]) }; }
++        catch (e) { __results[__i] = { status: "rejected", reason: e }; }
++      }
++    };
+ 
+     // 解析弹幕数据
+     let contents = [];
+     try {
+-      const results = await Promise.allSettled(promises);
++      await Promise.all(Array.from({ length: Math.min(32, segmentList.length) }, __worker));
++      const results = __results;
+       const datas = results
+         .filter(result => result.status === "fulfilled")
+         .map(result => {

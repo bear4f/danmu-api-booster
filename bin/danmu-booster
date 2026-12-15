@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# danmu-booster 命令行：danmu-booster help
+set -euo pipefail
+SELF=$(readlink -f "$0")
+HOME_DIR=$(dirname "$(dirname "$SELF")")
+CONF="${BOOSTER_CONF:-$HOME_DIR/booster.conf}"
+BIN="$HOME_DIR/bin"
+get() { grep -E "^$1=" "$CONF" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
+DANMU_DIR=$(get DANMU_DIR); DANMU_DIR=${DANMU_DIR:-/opt/danmu-api}
+
+set_conf() {  # set_conf KEY VALUE  （值不回显）
+  local k=$1 v=$2 tmp
+  tmp=$(mktemp "$CONF.XXXX")
+  { grep -vE "^$k=" "$CONF" 2>/dev/null || true; printf '%s=%s\n' "$k" "$v"; } > "$tmp"
+  chmod 600 "$tmp"; mv "$tmp" "$CONF"
+}
+
+case "${1:-help}" in
+  status)
+    echo "安装目录: $HOME_DIR   版本: $(cut -c1-7 "$HOME_DIR/.commit" 2>/dev/null || echo 本地)"
+    echo "danmu-api: $(get CONTAINER || true) @ $DANMU_DIR   API: $(get API_BASE)"
+    echo "播放器请求来源: $( [ -n "$(get ACCESS_LOG)" ] && echo "反代日志 $(get ACCESS_LOG)" || echo 容器日志)"
+    echo "推送: $( [ -n "$(get NOTIFY)" ] && get NOTIFY || echo 未设置（运行 danmu-booster notify）)"
+    echo "自动更新: $( [ "$(get AUTO_UPDATE)" = 0 ] && echo 关 || echo 开)"
+    python3 - "$HOME_DIR" <<'PY'
+import sys, os
+sys.path.insert(0, os.path.join(sys.argv[1], "bin"))
+import importlib.util, boostconf as bc
+spec = importlib.util.spec_from_file_location("dp", os.path.join(sys.argv[1], "bin", "danmu-patch.py"))
+dp = importlib.util.module_from_spec(spec); spec.loader.exec_module(dp)
+files = bc.manifest(); cur = dp.container_shas(list(files)) or {}
+word = {"patched": "已打上", "apply": "待打", "unknown": "上游已改，等待仓库适配", "missing": "文件不存在"}
+print("提速补丁: " + "，".join(f"{l} {word[s]}" for _, l, s, _ in dp.plan(files, cur)))
+PY
+    echo "最近报告:"; tail -n 5 "$DANMU_DIR/autofix-report.log" 2>/dev/null | sed 's/^/  /' || true
+    ;;
+  notify)
+    [ -t 0 ] || exec </dev/tty
+    echo "选择推送方式：1) Telegram  2) Bark (iPhone)  3) ntfy"
+    read -rp "> " c
+    case "$c" in
+      1) read -rp "Bot token（@BotFather 给的）: " t; read -rp "Chat id（@userinfobot 查）: " i
+         set_conf NOTIFY telegram; set_conf TG_TOKEN "$t"; set_conf TG_CHAT "$i" ;;
+      2) read -rp "Bark 地址（https://api.day.app/你的key）: " u; set_conf NOTIFY bark; set_conf BARK_URL "$u" ;;
+      3) read -rp "ntfy 地址（https://ntfy.sh/主题名）: " u; set_conf NOTIFY ntfy; set_conf NTFY_URL "$u" ;;
+      *) echo "已取消"; exit 1 ;;
+    esac
+    python3 "$BIN/danmu-selfcheck.py" --test && echo "已发送测试推送，请看手机。"
+    ;;
+  test)      python3 "$BIN/danmu-selfcheck.py" --test ;;
+  check)     python3 "$BIN/danmu-selfcheck.py" --full ;;
+  update)    python3 "$BIN/danmu-booster-update.py" --now ;;
+  patch)     python3 "$BIN/danmu-patch.py" ;;
+  autofix)   shift; python3 "$BIN/danmu-autofix.py" "$@" ;;
+  report)    tail -n "${2:-30}" "$DANMU_DIR/autofix-report.log" ;;
+  logs)      tail -n "${3:-50}" "/var/log/danmu-${2:-autofix}.log" ;;
+  config)    ${EDITOR:-vi} "$CONF" ;;
+  uninstall)
+    read -rp "移除定时任务和 $HOME_DIR（不动 danmu-api 本身和它的数据）？[y/N] " a </dev/tty
+    [ "$a" = y ] || exit 1
+    rm -f /etc/cron.d/danmu-booster /etc/logrotate.d/danmu-booster /usr/local/bin/danmu-booster
+    rm -rf "$HOME_DIR"; echo "已卸载。"
+    ;;
+  *)
+    cat <<'H'
+danmu-booster <命令>
+  status      当前状态：补丁、推送、自动更新、最近报告
+  notify      设置手机推送（Telegram / Bark / ntfy）并发测试消息
+  test        发一条测试推送
+  check       立即完整自检并打印结果
+  update      立即从仓库更新脚本
+  patch       立即检查并打补丁
+  autofix     运行自动修复（如 --dry-run --minutes 600）
+  report [N]  看最近 N 条报告
+  logs <名> [N]  看脚本日志：autofix / warm / patch / refresh / selfcheck / booster-update
+  config      编辑 booster.conf
+  uninstall   卸载
+H
+    ;;
+esac

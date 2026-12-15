@@ -1,0 +1,32 @@
+# danmu-api + 自动更新镜像（由 danmu-booster 安装脚本生成）
+name: @NAME@
+services:
+  @NAME@:
+    image: logvar/danmu-api:latest
+    container_name: @NAME@
+    restart: unless-stopped
+    volumes:
+      - ./config:/app/config
+      - ./.cache:/app/.cache
+    environment:
+      - TZ=Asia/Shanghai
+      # 海外服务器连国内接口 IPv4 建连常超过 250ms，Node 默认会过早切到不可达的 IPv6
+      - NODE_OPTIONS=--network-family-autoselection-attempt-timeout=1500
+@PROXY_ENV@
+    ports:
+      - "@BIND@:@PORT@:9321"
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  watchtower:
+    image: nickfedor/watchtower
+    container_name: @NAME@-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TZ=Asia/Shanghai
+    command: ["--cleanup", "--interval", "21600", "@NAME@"]

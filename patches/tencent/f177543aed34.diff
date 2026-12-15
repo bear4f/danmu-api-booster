@@ -1,0 +1,94 @@
+--- a/danmu_api/sources/tencent.js
++++ b/danmu_api/sources/tencent.js
+@@ -762,25 +762,8 @@
+ 
+     log("info", `[tencent] vid: ${vid}`);
+ 
+-    // 获取页面标题
+-    let res;
+-    try {
+-      res = await httpGet(id, {
+-        headers: {
+-          "Content-Type": "application/json",
+-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+-        },
+-      });
+-    } catch (error) {
+-      log("error", "[tencent] 请求页面失败:", error);
+-      return [];
+-    }
++    // [并发补丁] 不再请求视频网页（原来只为在日志里打印标题，每集白等 0.5–1.6 秒）
+ 
+-    // 使用正则表达式提取 <title> 标签内容
+-    const titleMatch = res.data.match(/<title[^>]*>(.*?)<\/title>/i);
+-    const title = titleMatch ? titleMatch[1].split("_")[0] : "未知标题";
+-    log("info", `[tencent] 标题: ${title}`);
+-
+     // 普通弹幕流程只需要分片列表，不请求仅用于时长展示的 getinfo
+     const segmentResult = await this.getEpisodeDanmuSegments(id, false);
+     if (!segmentResult || !segmentResult.segmentList || segmentResult.segmentList.length === 0) {
+@@ -794,33 +777,39 @@
+     const concurrency = Math.max(1, Number(globals.tencentConcurrency) || 100);
+     let contents = [];
+     let fulfilledCount = 0;
+-    for (let batchStart = 0; batchStart < segmentList.length; batchStart += concurrency) {
+-      const batch = segmentList.slice(batchStart, batchStart + concurrency);
+-      const batchPromises = batch.map(async (segment) => {
+-        const response = await httpGet(segment.url, {
+-          headers: {
+-            "Content-Type": "application/json",
+-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+-          },
+-          retries: 1,
+-        });
+-        if (!response || !response.data) return [];
+-        const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+-        return Array.isArray(data?.barrage_list) ? data.barrage_list : [];
++    const __fetchOne = async (segment) => {
++      const response = await httpGet(segment.url, {
++        headers: {
++          "Content-Type": "application/json",
++          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
++        },
++        retries: 1,
+       });
+-      const batchResults = await Promise.allSettled(batchPromises);
+-
+-      for (let batchIndex = 0; batchIndex < batch.length; batchIndex++) {
+-        const result = batchResults[batchIndex];
+-        const segment = batch[batchIndex];
+-        const segmentIndex = batchStart + batchIndex + 1;
+-        if (result.status === "fulfilled") {
+-          fulfilledCount++;
+-          contents.push(...result.value);
+-        } else {
+-          log("warn", `[tencent] 第 ${segmentIndex} 个分片请求失败: ${result.reason?.message || result.reason}（${segment.segment_start}-${segment.segment_end}s）`);
+-        }
++      if (!response || !response.data) return [];
++      const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
++      return Array.isArray(data?.barrage_list) ? data.barrage_list : [];
++    };
++    // [并发补丁] 工作池：哪个连接空了就接着抓下一段，不再等整批最慢的那段；结果按原顺序拼回
++    const __results = new Array(segmentList.length);
++    let __next = 0;
++    const __worker = async () => {
++      while (__next < segmentList.length) {
++        const __i = __next++;
++        try { __results[__i] = { status: "fulfilled", value: await __fetchOne(segmentList[__i]) }; }
++        catch (e) { __results[__i] = { status: "rejected", reason: e }; }
+       }
++    };
++    await Promise.all(Array.from({ length: Math.min(concurrency, segmentList.length) }, __worker));
++    for (let segmentIndex0 = 0; segmentIndex0 < segmentList.length; segmentIndex0++) {
++      const result = __results[segmentIndex0];
++      const segment = segmentList[segmentIndex0];
++      const segmentIndex = segmentIndex0 + 1;
++      if (result.status === "fulfilled") {
++        fulfilledCount++;
++        contents.push(...result.value);
++      } else {
++        log("warn", `[tencent] 第 ${segmentIndex} 个分片请求失败: ${result.reason?.message || result.reason}（${segment.segment_start}-${segment.segment_end}s）`);
++      }
+     }
+     log("info", `[tencent] 分段下载完成: ${fulfilledCount}/${segmentList.length}` + (fulfilledCount < segmentList.length ? `，失败 ${segmentList.length - fulfilledCount} 段` : ""));
+ 

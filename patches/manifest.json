@@ -1,0 +1,41 @@
+{
+  "_说明": "上游原版文件 sha256 -> 对应的补丁版文件。同一个文件可以有多个版本，服务器按容器里的实际 sha 选用。",
+  "files": {
+    "hanjutv.js": {
+      "label": "韩剧源",
+      "variants": {
+        "155ac0aed5a1694ab8121d2bab10fb41400a922beeb37bd155fcbb0b69ad1085": {
+          "file": "hanjutv/155ac0aed5a1.js",
+          "upstream_version": "1.22.3"
+        }
+      }
+    },
+    "tencent.js": {
+      "label": "腾讯",
+      "variants": {
+        "f177543aed34c133b033c633a5752f4d38669231da53fecb6f626d59be705252": {
+          "file": "tencent/f177543aed34.js",
+          "upstream_version": "1.22.3"
+        }
+      }
+    },
+    "iqiyi.js": {
+      "label": "爱奇艺",
+      "variants": {
+        "01b2e5d747216f7e97d20d2457a76428bb450d76159fb916859ce59e4d685e5a": {
+          "file": "iqiyi/01b2e5d74721.js",
+          "upstream_version": "1.22.3"
+        }
+      }
+    },
+    "mango.js": {
+      "label": "芒果",
+      "variants": {
+        "71edf50401efec470add2a057a29a488cbb0701da65509962104e8ff767f7217": {
+          "file": "mango/71edf50401ef.js",
+          "upstream_version": "1.22.3"
+        }
+      }
+    }
+  }
+}

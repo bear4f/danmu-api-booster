@@ -1,0 +1,66 @@
+# 上游更新后的适配方法
+
+每天的兼容性检查（`.github/workflows/compat.yml` → `ci/compat_check.py`）发现最新 `logvar/danmu-api` 镜像和本仓库不兼容时，会开一个带 `compat` 标签的 issue。适配的人（或云端适配任务）照下面做，然后提 PR。
+
+## 取得上游新源码
+
+镜像就是用上游 [huangxd-/danmu_api](https://github.com/huangxd-/danmu_api) 的 `main` 分支构建的，`danmu_api/` 目录即镜像里的 `/app/danmu_api/`。
+
+```bash
+git clone --depth 50 https://github.com/huangxd-/danmu_api /tmp/upstream
+sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango}.js
+```
+
+用 issue 里写的 sha256 核对：上游 main 上的文件 sha 要和 issue 里的一致。不一致说明 main 又变了，以 main 为准，提 PR 后兼容性检查会再核对镜像。
+
+## 一、补丁移植（issue 里出现"补丁需要移植"）
+
+`patches/manifest.json` 记录"上游原版 sha256 → 补丁版文件"。**旧版本的条目不要删**：还没更新镜像的服务器要靠它们。
+
+1. 先试着直接套用旧补丁：
+   ```bash
+   cp /tmp/upstream/danmu_api/sources/mango.js /tmp/mango.js
+   patch /tmp/mango.js < patches/mango/<旧sha前12位>.diff
+   ```
+   能干净套上就看一眼结果有没有套错位置。套不上就按下面每个补丁的**意图**在新代码上手工重写。
+2. 新补丁版保存为 `patches/<名字>/<新上游sha前12位>.js`，同时生成 diff：
+   ```bash
+   diff -u --label a/danmu_api/sources/mango.js --label b/danmu_api/sources/mango.js \
+     /tmp/upstream/danmu_api/sources/mango.js patches/mango/<新sha12>.js > patches/mango/<新sha12>.diff
+   ```
+3. 在 manifest 对应文件的 `variants` 里加一条：`"<新上游完整sha256>": {"file": "mango/<新sha12>.js", "upstream_version": "<版本号>"}`。
+4. `node --check patches/mango/<新sha12>.js`。
+5. 如果上游已经自己做了同样的优化（比如已改成工作池并发、已删掉网页标题请求），这个文件就不用再打补丁：manifest 里**不要**加新版本条目，在 PR 里说明"上游已内置"。旧条目保留。
+
+### 各补丁的意图
+
+所有补丁都只改"怎么并发抓取"，不改抓取结果：返回的弹幕列表、顺序、日志里的错误提示要和原版一致。
+
+| 文件 | 原来的问题 | 补丁做法 |
+|---|---|---|
+| `hanjutv.js` | 弹幕接口按 `fromAxis/toAxis` 时间窗翻页，一集 50+ 页串行翻，约 15 秒 | 把整集按 10 分钟切成段（最多 24 段），4 个并发工作者各自按原逻辑翻页；某段返回 `nextAxis >= MAX_AXIS` 或整段 10 分钟没有弹幕时记为片尾，后面的段不再抓；单页超时从 10 秒降到 4 秒、重试 2 次；最后按时间顺序拼回并按 `did` 去重；全部失败时抛出第一个错误 |
+| `tencent.js` | ①抓弹幕前先请求一次视频网页，只为在日志里打印标题（每集白等 0.5–1.6 秒）；②分段按批次并发，每批要等最慢的那段 | ①删掉网页请求和标题日志；②改成工作池：`concurrency`（读 `TENCENT_CONCURRENCY`）个工作者，谁空了谁接下一段，结果按原分段顺序放回，失败的段照原样记 warn 日志 |
+| `iqiyi.js` | 同腾讯 ①② | 同腾讯，并发数读 `IQIYI_CONCURRENCY` |
+| `mango.js` | 一次性同时发出全部分段请求（常见约 100 个），叠加其他抓取会超过出站代理连接上限，部分请求卡到超时 | 改成最多 32 个同时进行的工作池，结果顺序与原来一致 |
+
+## 二、日志字样变了（issue 里出现"找不到日志字样"）
+
+`compat.json` 的 `anchors` 列出脚本靠哪些日志行工作、哪些脚本用到（`used_by`）。
+
+1. 在上游新源码里找到对应日志的新写法（`grep -rn` 原字样的一部分，或看 git log 里这行的改动）。
+2. 修改 `used_by` 里的脚本，让它**同时认新旧两种写法**（服务器上新旧镜像会并存一阵子）。
+3. 把 `compat.json` 里的 `text` 改成新写法；旧写法不再需要检查。
+4. 如果上游删掉了这条日志、没有替代：在 PR 里说明影响，相关功能降级（脚本里跳过），不要让脚本报错。
+
+## 三、配置项不见了（"找不到配置项"）
+
+看上游 changelog / git log 是改名还是删除。改名：更新 `compat.json` 的 `env_keys`、`templates/recommended.env` 和用到它的脚本。删除：从清单里去掉，在 PR 里说明。
+
+## 提 PR 前
+
+```bash
+python3 -m py_compile bin/*.py ci/*.py tools/*.py
+bash -n install.sh bin/danmu-booster
+```
+
+PR 会自动跑兼容性检查（带 `--strict`：补丁语法错误或冒烟测试失败会让检查不通过）。PR 描述里写清楚：上游版本、每个文件是"套用旧 diff 成功 / 手工重写 / 上游已内置"、改了哪些脚本。合并后各服务器 6 小时内自动更新并打上新补丁。
