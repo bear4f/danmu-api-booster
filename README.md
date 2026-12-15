@@ -65,6 +65,7 @@ danmu-booster notify
 | `NOTIFY` 等 | 推送设置，用 `danmu-booster notify` 写入 |
 | `AUTO_UPDATE` | 1 自动更新 / 0 关闭 |
 | `HANJUTV_HEAL` | 1 韩剧源被限流时自动重启容器 / 0 关闭 |
+| `NAME` | 服务器名字；装了多台时填上，推送标题会带上它，如 `[新加坡]` |
 
 ## 命令
 

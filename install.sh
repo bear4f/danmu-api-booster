@@ -82,7 +82,9 @@ if [ -z "$CT" ]; then
   if [ -n "${NEED_DOCKER:-}" ]; then
     say "安装 Docker"; curl -fsSL https://get.docker.com | sh >/dev/null
   fi
-  docker compose version >/dev/null 2>&1 || die "需要 docker compose 插件"
+  if docker compose version >/dev/null 2>&1; then DC="docker compose"; DCUP="up -d --quiet-pull"
+  elif command -v docker-compose >/dev/null 2>&1; then DC="docker-compose"; DCUP="up -d"   # 老系统只有 v1
+  else die "需要 docker compose（插件版或 docker-compose 均可）"; fi
   mkdir -p "$DANMU_DIR/config" "$DANMU_DIR/.cache"
   PROXY_ENV=""
   if [ -n "${OUTBOUND_PROXY:-}" ]; then
@@ -92,6 +94,8 @@ if [ -z "$CT" ]; then
     sed -e "s|@PORT@|$PORT|" -e "s|@BIND@|$BIND|" -e "s|@NAME@|${CONTAINER:-danmu-api}|g" "$SRC/templates/docker-compose.yml" \
       | awk -v p="$PROXY_ENV" '{ if ($0 == "@PROXY_ENV@") { if (p != "") { gsub(/\\n/, "\n", p); print p } } else print }' \
       > "$DANMU_DIR/docker-compose.yml"
+    # docker-compose v1 不认识顶层 name:，项目名改由 -p 指定
+    if [ "$DC" = "docker-compose" ]; then sed -i '/^name: /d' "$DANMU_DIR/docker-compose.yml"; fi
   fi
   if [ ! -f "$DANMU_DIR/config/.env" ]; then
     docker pull -q logvar/danmu-api:latest >/dev/null
@@ -119,7 +123,7 @@ PY
     chmod 600 "$DANMU_DIR/config/.env"
     NEW_TOKEN=1
   fi
-  (cd "$DANMU_DIR" && docker compose -p "${CONTAINER:-danmu-api}" up -d --quiet-pull 2>&1) | grep -iE "error|denied" || true
+  (cd "$DANMU_DIR" && $DC -p "${CONTAINER:-danmu-api}" $DCUP 2>&1) | grep -iE "error|denied" || true
   CT=${CONTAINER:-danmu-api}
   API_BASE="http://127.0.0.1:$PORT"
   for _ in $(seq 1 30); do curl -fs -o /dev/null "$API_BASE/" && break; sleep 2; done

@@ -31,6 +31,7 @@ DEFAULTS = {
     "REPO": "bear4f/danmu-api-booster",
     "BRANCH": "main",
     "HANJUTV_HEAL": "1",                    # 韩剧源被限流时自动重启容器
+    "NAME": "",                             # 服务器名字，多台时加在推送标题前，如 新加坡
 }
 
 
@@ -137,6 +138,8 @@ def push(title, body):
     """推送到手机。返回 True 表示已推送；没配置推送时只打印。"""
     conf = _load()
     kind = conf.get("NOTIFY", "").lower()
+    if conf.get("NAME"):
+        title = f"[{conf['NAME']}] {title}"
     try:
         if kind == "bark" and conf.get("BARK_URL"):
             data = json.dumps({"title": title, "body": body, "group": "弹幕服务"}).encode()
