@@ -30,19 +30,19 @@
    } catch (error) {
      const code = error?.code;
      if (!code || DNS_RUNTIME_UNAVAILABLE_CODES.has(code)) {
-@@ -203,6 +217,12 @@
-     if (typeof body.cancel === 'function') await body.cancel();
-     else if (typeof body.resume === 'function') body.resume();
+@@ -205,6 +219,12 @@
    } catch { /* 响应体已关闭或不可取消时忽略 */ }
-+}
-+
+ }
+ 
 +// [代理补丁] 是否让 Node 内置 fetch 走 HTTP(S)_PROXY
 +function usesEnvProxy() {
 +  const env = globalThis.process?.env || {};
 +  return env.NODE_USE_ENV_PROXY === '1' && Boolean(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
- }
- 
++}
++
  // 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
+ async function sendPinnedRequest(target, init) {
+   const addresses = target.addresses?.length ? target.addresses : null;
 @@ -213,7 +233,8 @@
      const nodeFetch = (await import('node-fetch')).default;
      return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
@@ -53,3 +53,29 @@
      const dispatcher = await getPublicFetchAgent();
      if (dispatcher) return fetch(target.url, { ...init, dispatcher });
    }
+@@ -316,7 +337,7 @@
+     // 设置超时时间（默认5秒）
+     const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
+     const controller = new AbortController();
+-    const timeoutId = setTimeout(() => controller.abort(), timeout);
++    let timeoutId = setTimeout(() => controller.abort(), timeout);
+ 
+     // 链接外部中断信号并获取清理函数
+     const cleanupSignal = linkSignal(options.signal, controller);
+@@ -336,6 +357,8 @@
+         });
+ 
+       clearTimeout(timeoutId);
++      // [正文超时补丁] 原版收到响应头就取消超时，正文传到一半卡住会一直等（实测等满 120 秒才断开）；给正文也加上限，有重试的请求尽快重试
++      timeoutId = setTimeout(() => controller.abort(), Math.max(timeout, maxRetries > 0 ? 8000 : 30000));
+ 
+       // 非 2xx 且不在白名单内的状态码抛出异常
+       if (!response.ok && !validStatusCodes.includes(response.status)) {
+@@ -490,6 +513,7 @@
+         continue;
+       }
+     } finally {
++      clearTimeout(timeoutId);
+       // 请求生命周期结束，释放监听器内存引用
+       cleanupSignal();
+     }

@@ -337,7 +337,7 @@ async function httpGetBody(url, options = {}) {
     // 设置超时时间（默认5秒）
     const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    let timeoutId = setTimeout(() => controller.abort(), timeout);
 
     // 链接外部中断信号并获取清理函数
     const cleanupSignal = linkSignal(options.signal, controller);
@@ -357,6 +357,8 @@ async function httpGetBody(url, options = {}) {
         });
 
       clearTimeout(timeoutId);
+      // [正文超时补丁] 原版收到响应头就取消超时，正文传到一半卡住会一直等（实测等满 120 秒才断开）；给正文也加上限，有重试的请求尽快重试
+      timeoutId = setTimeout(() => controller.abort(), Math.max(timeout, maxRetries > 0 ? 8000 : 30000));
 
       // 非 2xx 且不在白名单内的状态码抛出异常
       if (!response.ok && !validStatusCodes.includes(response.status)) {
@@ -511,6 +513,7 @@ async function httpGetBody(url, options = {}) {
         continue;
       }
     } finally {
+      clearTimeout(timeoutId);
       // 请求生命周期结束，释放监听器内存引用
       cleanupSignal();
     }

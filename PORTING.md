@@ -43,7 +43,7 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js 
 | `iqiyi.js` | 同腾讯 ①② | 同腾讯，并发数读 `IQIYI_CONCURRENCY`；③1.22.4 起每段都过一遍 dan-any（WASM），补丁去掉这步，直接用原有的 `_parseIqiyiXmlDanmu` / `_parseIqiyiProtoDanmu` |
 | `mango.js` | 一次性同时发出全部分段请求（常见约 100 个），叠加其他抓取会超过出站代理连接上限，部分请求卡到超时 | 改成最多 32 个同时进行的工作池，结果顺序与原来一致 |
 | `base.js` | 1.22.4 起 `normalizeComments` 先用 dan-any 解析，1.7 万条弹幕要 4–5 秒，期间整个服务不响应 | 优先用各平台自带的 `formatComments`（1.22.3 的做法），出错才走 dan-any。代价：腾讯等平台的渐变色弹幕按单色显示 |
-| `utils/http-util.js` | 1.22.4 起，①请求公网地址时用自带的 undici dispatcher 固定 IP 直连，绕过 `NODE_USE_ENV_PROXY` / `HTTPS_PROXY`；②每个请求都单独查一次 DNS，几十个分段要排队几秒 | ①配了环境变量代理时不传这个 dispatcher，交给 Node 内置 fetch 走代理；没配代理时行为和原版一样；域名、解析地址的公网校验保留；②同一主机的解析结果缓存 60 秒，并发请求共用一次解析 |
+| `utils/http-util.js` | 1.22.4 起，①请求公网地址时用自带的 undici dispatcher 固定 IP 直连，绕过 `NODE_USE_ENV_PROXY` / `HTTPS_PROXY`；②每个请求都单独查一次 DNS，几十个分段要排队几秒；③`httpGet` 收到响应头就取消超时，正文传到一半卡住会一直等（实测 120 秒，1.22.3 也有） | ①配了环境变量代理时不传这个 dispatcher，交给 Node 内置 fetch 走代理；没配代理时行为和原版一样；域名、解析地址的公网校验保留；②同一主机的解析结果缓存 60 秒，并发请求共用一次解析；③`httpGet` 收到响应头后继续给正文计时：有重试的请求 8 秒、没有重试的 30 秒 |
 
 清单字段：`dir` 是文件在 `danmu_api/` 下的目录（默认 `sources`）；`compatible` 列出不需要补丁的上游版本。
 
