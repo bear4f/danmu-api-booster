@@ -1,0 +1,161 @@
+import { log } from "../utils/log-util.js";
+import { convertToDanmakuJson } from "../utils/danmu-util.js";
+import { importSourceDanAny } from "../utils/dan-any.js";
+import { extractAnimeTitle, extractYear } from "../utils/common-util.js";
+
+// =====================
+// 源基类
+// =====================
+
+export default class BaseSource {
+
+  constructor() {
+    // 构造函数，初始化通用配置
+  }
+
+  // 搜索关键字
+  async search(keyword) {
+    throw new Error("Method 'search' must be implemented");
+  }
+
+  // 获取剧集详情
+  async getEpisodes(id) {
+    throw new Error("Method 'Episodes' must be implemented");
+  }
+
+  // 处理animes结果，用数据模型Anime存储
+  async handleAnimes(sourceAnimes, queryTitle, curAnimes, extra = null, detailStore = null) {
+    throw new Error("Method 'handleAnimes' must be implemented");
+  }
+
+  // 获取某集的弹幕
+  async getEpisodeDanmu(id) {
+    throw new Error("Method 'getEpisodeDanmu' must be implemented");
+  }
+
+  // 获取某集的弹幕分片列表
+  async getEpisodeDanmuSegments(id) {
+    throw new Error("Method 'getEpisodeDanmuSegments' must be implemented");
+  }
+
+  // 获取某集的分片弹幕
+  async getEpisodeSegmentDanmu(segment) {
+    throw new Error("Method 'getEpisodeSegmentDanmu' must be implemented");
+  }
+
+  // 格式化弹幕
+  formatComments(comments) {
+    throw new Error("Method 'formatComments' must be implemented");
+  }
+
+  // 优先通过 dan-any 对应适配器规范化弹幕；Forward 等无 dan-any 环境或异常时回退 formatComments
+  async normalizeComments(raw, sourceName = '') {
+    // [解析补丁] 优先用内置 formatComments（1.22.3 及以前的做法）：dan-any 处理 1.7 万条要 4–5 秒且会卡住整个服务；内置解析出错才走 dan-any
+    if (this.formatComments !== BaseSource.prototype.formatComments) {
+      try {
+        return this.formatComments(raw);
+      } catch (error) {
+        log('warn', `[system] ${sourceName || this.constructor.name} 内置解析失败，改用 dan-any: ${error?.message || error}`);
+      }
+    }
+    if (
+      typeof this.buildDanAnyPayload === 'function'
+      && Array.isArray(raw)
+      && raw.length > 0
+      && !Object.prototype.hasOwnProperty.call(this, 'formatComments')
+    ) {
+      try {
+        const built = this.buildDanAnyPayload(raw, sourceName);
+        if (built) {
+          const specs = Array.isArray(built) ? built : [built];
+          const combined = [];
+          let available = true;
+          for (const spec of specs) {
+            const parsed = await importSourceDanAny(spec.adapterId, spec.payload, spec.options);
+            if (parsed === null) {
+              available = false;
+              break;
+            }
+            const processed = typeof spec.postProcess === 'function' ? spec.postProcess(parsed) : parsed;
+            combined.push(...processed);
+          }
+          if (available) return combined;
+        }
+      } catch (error) {
+        log('warn', `[system] [dan-any] ${sourceName || this.constructor.name} 适配器解析失败，回退内置解析: ${error?.message || error}`);
+      }
+    }
+    return this.formatComments(raw);
+  }
+
+  // 获取弹幕流水线方法(获取某集弹幕 -> 格式化弹幕 -> 弹幕处理，如去重/屏蔽字等)
+  async getComments(id, sourceName, segmentFlag=false, progressCallback=null) {
+    if (segmentFlag) {
+      if(progressCallback) await progressCallback(5, `开始获取弹幕${sourceName}弹幕分片列表`);
+      log("info", `[system] [base] 开始获取弹幕${sourceName}弹幕分片列表`);
+      return await this.getEpisodeDanmuSegments(id);
+    }
+    if(progressCallback) await progressCallback(5, `开始获取弹幕${sourceName}弹幕`);
+    log("info", `[system] [base] 开始获取弹幕${sourceName}弹幕`);
+    const raw = await this.getEpisodeDanmu(id);
+    if(progressCallback) await progressCallback(85,`原始弹幕 ${raw.length} 条，正在规范化`);
+    log("info", `[system] [base] 原始弹幕 ${raw.length} 条，正在规范化`);
+    const formatted = await this.normalizeComments(raw, sourceName);
+    if(progressCallback) await progressCallback(100,`弹幕处理完成，共 ${formatted.length} 条`);
+    log("info", `[system] [base] 弹幕处理完成，共 ${formatted.length} 条`);
+    return convertToDanmakuJson(formatted, sourceName);
+  }
+
+  // 获取分片弹幕流水线方法(获取某集分片弹幕 -> 格式化弹幕 -> 弹幕处理，如去重/屏蔽字等)
+  async getSegmentComments(segment, progressCallback=null) {
+    if(progressCallback) await progressCallback(5, `开始获取分片弹幕${segment.type}弹幕`);
+    log("info", `[system] [base] 开始获取分片弹幕${segment.type}弹幕`);
+    const raw = await this.getEpisodeSegmentDanmu(segment);
+    if(progressCallback) await progressCallback(85,`原始分片弹幕 ${raw.length} 条，正在规范化`);
+    log("info", `[system] [base] 原始分片弹幕 ${raw.length} 条，正在规范化`);
+    const formatted = await this.normalizeComments(raw, segment.type);
+    if(progressCallback) await progressCallback(100,`分片弹幕处理完成，共 ${formatted.length} 条`);
+    log("info", `[system] [base] 分片弹幕处理完成，共 ${formatted.length} 条`);
+    return convertToDanmakuJson(formatted, segment.type);
+  }
+
+  // 按年份降序排序并添加到curAnimes
+  sortAndPushAnimesByYear(processedAnimes, curAnimes) {
+    processedAnimes
+      .filter(anime => anime !== null)
+      .sort((a, b) => {
+        const yearA = extractYear(a.animeTitle);
+        const yearB = extractYear(b.animeTitle);
+
+        // 如果都有年份，按年份降序排列
+        if (yearA !== null && yearA !== undefined && yearB !== null && yearB !== undefined) {
+          if (yearB !== yearA) {
+            return yearB - yearA;
+          }
+          // 年份相同时，按 title 字数升序排列（字数少的在前）
+          const titleA = extractAnimeTitle(a.animeTitle);
+          const titleB = extractAnimeTitle(b.animeTitle);
+          return titleA.length - titleB.length;
+        }
+        // 如果只有a有年份，a排在前面
+        if ((yearA !== null && yearA !== undefined) && (yearB === null || yearB === undefined)) {
+          return -1;
+        }
+        // 如果只有b有年份，b排在前面
+        if ((yearA === null || yearA === undefined) && (yearB !== null && yearB !== undefined)) {
+          return 1;
+        }
+        // 如果都没有年份，保持原顺序
+        return 0;
+      })
+      .forEach(anime => {
+        // 检查 curAnimes 中是否已存在相同 animeId 的动漫
+        const existingIndex = curAnimes.findIndex(a => a.animeId === anime.animeId);
+        if (existingIndex === -1) {
+          // 不存在则添加
+          curAnimes.push(anime);
+        }
+        // 如果已存在则跳过，避免重复
+      });
+  }
+}

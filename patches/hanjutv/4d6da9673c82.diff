@@ -1,0 +1,123 @@
+--- a/danmu_api/sources/hanjutv.js
++++ b/danmu_api/sources/hanjutv.js
+@@ -25,6 +25,77 @@
+   TV: "tv",
+   MERGED: "merged",
+ });
++
++// ── [并发分段补丁] ── 原实现一页一页串行翻（一集 50+ 页，约 15 秒）。
++// 接口按 fromAxis/toAxis 时间窗查询，不同时间段互不依赖，所以按段并发，每段内部仍按原逻辑翻页。
++const PARALLEL_CHUNK_MS = 10 * 60 * 1000;
++const PARALLEL_WORKERS = 4;
++const PARALLEL_MAX_CHUNKS = 24;
++
++async function fetchHxqAxisRange(danmuHost, episodeId, headers, start, end, state) {
++  const out = [];
++  let prevId = 0;
++  let fromAxis = start;
++  let toAxis = Math.min(start + DANMU_WINDOW_MS, end);
++  let pageCount = 0;
++  while (fromAxis < end && pageCount < 240) {
++    const resp = await httpGet(`${danmuHost}/api/danmu/playItem/list?pid=${episodeId}&prevId=${prevId}&fromAxis=${fromAxis}&toAxis=${toAxis}&offset=0`, {
++      headers,
++      timeout: 4000,  // 原 10 秒；并发时偶发一次建连卡住，短超时快速重试更划算
++      retries: 2,
++    });
++    pageCount++;
++    const pageDanmus = Array.isArray(resp?.data?.danmus) ? resp.data.danmus : [];
++    if (pageDanmus.length > 0) out.push(...pageDanmus);
++    const hasMore = Number(resp?.data?.more ?? 0) === 1 || resp?.data?.more === true || resp?.data?.more === "1";
++    const nextAxis = Number(resp?.data?.nextAxis ?? MAX_AXIS);
++    const lastId = Number(resp?.data?.lastId ?? prevId);
++    if (!Number.isFinite(nextAxis) || nextAxis >= MAX_AXIS) { state.endAt = Math.min(state.endAt, start); break; }
++    if (nextAxis <= fromAxis) break;
++    if (Number.isFinite(lastId) && lastId > prevId) prevId = lastId;
++    fromAxis = nextAxis;
++    if (hasMore) continue;
++    if (pageDanmus.length === 0 && fromAxis >= end) break;
++    toAxis = Math.min(fromAxis + DANMU_WINDOW_MS, end);
++    if (toAxis <= fromAxis) break;
++  }
++  return out;
++}
++
++async function fetchHxqDanmuParallel(danmuHost, episodeId, headers) {
++  const state = { endAt: Infinity };
++  const chunks = [];
++  let next = 0;
++  let firstError = null;
++  const worker = async () => {
++    while (next < PARALLEL_MAX_CHUNKS) {
++      const k = next++;
++      const start = k * PARALLEL_CHUNK_MS;
++      if (start > state.endAt) return;  // 前面的段已确认之后没有弹幕
++      try {
++        chunks[k] = await fetchHxqAxisRange(danmuHost, episodeId, headers, start, start + PARALLEL_CHUNK_MS, state);
++        if (chunks[k].length === 0) state.endAt = Math.min(state.endAt, start);  // 整段 10 分钟没弹幕，视为片尾
++      } catch (error) {
++        firstError = firstError || error;
++        chunks[k] = [];
++      }
++    }
++  };
++  await Promise.all(Array.from({ length: PARALLEL_WORKERS }, worker));
++  const seen = new Set();
++  const all = [];
++  for (const c of chunks) {
++    for (const d of c || []) {
++      const key = d?.did ?? `${d?.t}|${d?.con}`;
++      if (seen.has(key)) continue;
++      seen.add(key);
++      all.push(d);
++    }
++  }
++  log("info", `[hanjutv] 并发分段抓取 ${chunks.filter(Boolean).length} 段，共 ${all.length} 条`);
++  if (all.length === 0 && firstError) throw firstError;
++  return all;
++}
+ 
+ // 获取韩剧TV弹幕
+ export default class HanjutvSource extends BaseSource {
+@@ -958,40 +1029,9 @@
+       for (const danmuHost of this.danmuHosts) {
+         const hostDanmus = [];
+         try {
+-          let prevId = 0;
+-          let fromAxis = 0;
+-          let toAxis = DANMU_WINDOW_MS;
+-          let pageCount = 0;
+-          const maxPages = 240;
+-
+-          while (fromAxis < MAX_AXIS && pageCount < maxPages) {
+-            const resp = await httpGet(`${danmuHost}/api/danmu/playItem/list?pid=${episodeId}&prevId=${prevId}&fromAxis=${fromAxis}&toAxis=${toAxis}&offset=0`, {
+-              headers,
+-              timeout: 10000,
+-              retries: 1,
+-            });
++          // [并发分段补丁] 按 10 分钟切段，4 段同时翻页抓取，结果按时间顺序拼回并按 did 去重
++          hostDanmus.push(...await fetchHxqDanmuParallel(danmuHost, episodeId, headers));
+ 
+-            pageCount++;
+-            const pageDanmus = Array.isArray(resp?.data?.danmus) ? resp.data.danmus : [];
+-            if (pageDanmus.length > 0) hostDanmus.push(...pageDanmus);
+-
+-            const hasMore = Number(resp?.data?.more ?? 0) === 1 || resp?.data?.more === true || resp?.data?.more === "1";
+-            const nextAxis = Number(resp?.data?.nextAxis ?? MAX_AXIS);
+-            const lastId = Number(resp?.data?.lastId ?? prevId);
+-
+-            if (!Number.isFinite(nextAxis) || nextAxis <= fromAxis || nextAxis >= MAX_AXIS) break;
+-
+-            if (Number.isFinite(lastId) && lastId > prevId) prevId = lastId;
+-            fromAxis = nextAxis;
+-
+-            if (hasMore) {
+-              continue;
+-            }
+-
+-            if (pageDanmus.length === 0) break;
+-            toAxis = fromAxis + DANMU_WINDOW_MS;
+-          }
+-
+           if (hostDanmus.length > 0) {
+             allDanmus = hostDanmus;
+             break;

@@ -1,0 +1,55 @@
+--- a/danmu_api/utils/http-util.js
++++ b/danmu_api/utils/http-util.js
+@@ -160,6 +160,20 @@
+   return publicFetchAgent;
+ }
+ 
++// [DNS 补丁] 同一主机 60 秒内只解析一次、并发请求共用一次解析：原版每个弹幕分段都查一次 DNS，几十上百段要排队几秒
++const DNS_CACHE_MS = 60000;
++const dnsCacheByHost = new Map();
++function lookupCached(dnsPromises, host) {
++  const hit = dnsCacheByHost.get(host);
++  if (hit && Date.now() - hit.time < DNS_CACHE_MS) return hit.promise;
++  const entry = { time: Date.now(), promise: dnsPromises.lookup(host, { all: true, verbatim: true }) };
++  entry.promise.catch(() => { if (dnsCacheByHost.get(host) === entry) dnsCacheByHost.delete(host); });
++  dnsCacheByHost.delete(host);
++  dnsCacheByHost.set(host, entry);
++  while (dnsCacheByHost.size > PINNED_ADDRESS_LIMIT) dnsCacheByHost.delete(dnsCacheByHost.keys().next().value);
++  return entry.promise;
++}
++
+ // 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址；
+ // 无 DNS 接口的运行时（如边缘 Worker）退化为主机字符串校验；返回已校验地址供连接固定
+ export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
+@@ -176,7 +190,7 @@
+   }
+   let records;
+   try {
+-    records = await dnsPromises.lookup(host, { all: true, verbatim: true });
++    records = await lookupCached(dnsPromises, host);
+   } catch (error) {
+     const code = error?.code;
+     if (!code || DNS_RUNTIME_UNAVAILABLE_CODES.has(code)) {
+@@ -203,6 +217,12 @@
+     if (typeof body.cancel === 'function') await body.cancel();
+     else if (typeof body.resume === 'function') body.resume();
+   } catch { /* 响应体已关闭或不可取消时忽略 */ }
++}
++
++// [代理补丁] 是否让 Node 内置 fetch 走 HTTP(S)_PROXY
++function usesEnvProxy() {
++  const env = globalThis.process?.env || {};
++  return env.NODE_USE_ENV_PROXY === '1' && Boolean(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
+ }
+ 
+ // 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
+@@ -213,7 +233,8 @@
+     const nodeFetch = (await import('node-fetch')).default;
+     return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
+   }
+-  if (addresses) {
++  // [代理补丁] 配了环境变量代理时不固定 IP 直连（自带的 dispatcher 会绕过 NODE_USE_ENV_PROXY）；上面的公网地址校验仍然保留
++  if (addresses && !usesEnvProxy()) {
+     const dispatcher = await getPublicFetchAgent();
+     if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+   }

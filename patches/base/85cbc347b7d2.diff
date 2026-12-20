@@ -1,0 +1,17 @@
+--- a/danmu_api/sources/base.js
++++ b/danmu_api/sources/base.js
+@@ -50,6 +50,14 @@
+ 
+   // 优先通过 dan-any 对应适配器规范化弹幕；Forward 等无 dan-any 环境或异常时回退 formatComments
+   async normalizeComments(raw, sourceName = '') {
++    // [解析补丁] 优先用内置 formatComments（1.22.3 及以前的做法）：dan-any 处理 1.7 万条要 4–5 秒且会卡住整个服务；内置解析出错才走 dan-any
++    if (this.formatComments !== BaseSource.prototype.formatComments) {
++      try {
++        return this.formatComments(raw);
++      } catch (error) {
++        log('warn', `[system] ${sourceName || this.constructor.name} 内置解析失败，改用 dan-any: ${error?.message || error}`);
++      }
++    }
+     if (
+       typeof this.buildDanAnyPayload === 'function'
+       && Array.isArray(raw)

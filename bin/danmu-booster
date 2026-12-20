@@ -28,8 +28,8 @@ sys.path.insert(0, os.path.join(sys.argv[1], "bin"))
 import importlib.util, boostconf as bc
 spec = importlib.util.spec_from_file_location("dp", os.path.join(sys.argv[1], "bin", "danmu-patch.py"))
 dp = importlib.util.module_from_spec(spec); spec.loader.exec_module(dp)
-files = bc.manifest(); cur = dp.container_shas(list(files)) or {}
-word = {"patched": "已打上", "apply": "待打", "unknown": "上游已改，等待仓库适配", "missing": "文件不存在"}
+files = bc.manifest(); cur = dp.container_shas(files) or {}
+word = {"patched": "已打上", "ok": "不需要", "apply": "待打", "unknown": "上游已改，等待仓库适配", "missing": "文件不存在"}
 print("提速补丁: " + "，".join(f"{l} {word[s]}" for _, l, s, _ in dp.plan(files, cur)))
 PY
     echo "最近报告:"; tail -n 5 "$DANMU_DIR/autofix-report.log" 2>/dev/null | sed 's/^/  /' || true

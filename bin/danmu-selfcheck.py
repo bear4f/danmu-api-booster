@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -52,6 +53,7 @@ GRACE_MIN = 15          # 更新后等补丁脚本跑完再检查
 STATIC_EVERY_MIN = 60   # 静态检查间隔
 DOWN_ALERT_MIN = 20     # 容器停多久才推送
 TRACEBACK_REPEAT_H = 6
+RETRY_WAIT_SEC = 60     # 自检请求连接中断时，等多久再试
 
 # 我们的脚本依赖的日志字样：(说明, 字样, 受影响的功能)，清单在 compat.json
 ANCHORS = [(a["desc"], a["text"], a["affects"]) for a in bc.compat().get("anchors", [])]
@@ -123,15 +125,15 @@ def check_patches():
     files = bc.manifest()
     if not files:
         return [("patch-table", "读不到补丁清单 patches/manifest.json")]
-    cur = dp.container_shas(list(files)) or {}
+    cur = dp.container_shas(files) or {}
     issues = []
     for name, label, status, _ in dp.plan(files, cur):
         if status == "missing":
-            issues.append((f"patch:{name}", f"新版本里没有 {name} 了，{label}提速补丁失效，需要重新适配"))
+            issues.append((f"patch:{name}", f"新版本里没有 {name} 了，{label}补丁失效，需要重新适配"))
         elif status == "apply":
-            issues.append((f"patch:{name}", f"{label}提速补丁还没打上（补丁脚本可能没在运行）"))
+            issues.append((f"patch:{name}", f"{label}补丁还没打上（补丁脚本可能没在运行）"))
         elif status == "unknown":
-            issues.append((f"patch:{name}", f"上游改了{label}的代码，仓库里还没有这个版本的补丁，{label}弹幕首次加载会变慢（仓库每天自动检测适配，适配后会自动补上）"))
+            issues.append((f"patch:{name}", f"上游改了{label}的代码，仓库里还没有这个版本的补丁，{dp.impact(files[name])}（仓库每天自动检测适配，适配后会自动补上）"))
     return issues
 
 
@@ -197,8 +199,17 @@ def api(path, data=None, timeout=90):
     req = urllib.request.Request(f"{BASE}/{tok}{path}",
                                  data=json.dumps(data).encode() if data is not None else None,
                                  headers={"Content-Type": "application/json", "User-Agent": "danmu-selfcheck"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError:
+            raise
+        except (ConnectionError, urllib.error.URLError) as e:  # 连接断开：可能正赶上容器重启，等一会儿再试一次
+            if attempt == 2:
+                raise
+            log(f"本机请求连接中断（{type(e).__name__}），{RETRY_WAIT_SEC} 秒后重试")
+            time.sleep(RETRY_WAIT_SEC)
 
 
 def functional_issues():

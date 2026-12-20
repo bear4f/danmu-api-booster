@@ -1,5 +1,5 @@
 {
-  "_说明": "上游原版文件 sha256 -> 对应的补丁版文件。同一个文件可以有多个版本，服务器按容器里的实际 sha 选用。",
+  "_说明": "上游原版文件 sha256 -> 对应的补丁版文件。同一个文件可以有多个版本，服务器按容器里的实际 sha 选用。dir 是文件在 danmu_api/ 下的目录（默认 sources）；compatible 列出不需要补丁的上游版本；impact 是没有补丁时的影响。",
   "files": {
     "hanjutv.js": {
       "label": "韩剧源",
@@ -7,6 +7,10 @@
         "155ac0aed5a1694ab8121d2bab10fb41400a922beeb37bd155fcbb0b69ad1085": {
           "file": "hanjutv/155ac0aed5a1.js",
           "upstream_version": "1.22.3"
+        },
+        "4d6da9673c821bd14e5e78e0a78c56e6527d628a58b7aa3ed612db4c1bf979e1": {
+          "file": "hanjutv/4d6da9673c82.js",
+          "upstream_version": "1.22.4"
         }
       }
     },
@@ -16,6 +20,10 @@
         "f177543aed34c133b033c633a5752f4d38669231da53fecb6f626d59be705252": {
           "file": "tencent/f177543aed34.js",
           "upstream_version": "1.22.3"
+        },
+        "d4960010c0df9003f403541576c3e9a054a398362edf98977ddc67045a7830d6": {
+          "file": "tencent/d4960010c0df.js",
+          "upstream_version": "1.22.4"
         }
       }
     },
@@ -25,6 +33,10 @@
         "01b2e5d747216f7e97d20d2457a76428bb450d76159fb916859ce59e4d685e5a": {
           "file": "iqiyi/01b2e5d74721.js",
           "upstream_version": "1.22.3"
+        },
+        "b4a0478f8d325cddf44b4136fb965eab97c6f0d48d6440d3d898ed5282a72b26": {
+          "file": "iqiyi/b4a0478f8d32.js",
+          "upstream_version": "1.22.4"
         }
       }
     },
@@ -34,6 +46,37 @@
         "71edf50401efec470add2a057a29a488cbb0701da65509962104e8ff767f7217": {
           "file": "mango/71edf50401ef.js",
           "upstream_version": "1.22.3"
+        },
+        "8f4b29bf57da707a5573bfaf8692a993cf615fac5f1e3ab07a54bbc1e917f760": {
+          "file": "mango/8f4b29bf57da.js",
+          "upstream_version": "1.22.4"
+        }
+      }
+    },
+    "http-util.js": {
+      "label": "网络请求",
+      "dir": "utils",
+      "impact": "配置的出站代理会失效（请求全部直连），首次加载也会变慢",
+      "compatible": {
+        "f5027b11080abfd3f94badbd0b28513383a1efbb17c212a3c92212beeb52ab84": "1.22.3"
+      },
+      "variants": {
+        "028efeb2951f872360fa7f15e3609a1964dc6b889f381ad0d29cb900a9a099aa": {
+          "file": "http-util/028efeb2951f.js",
+          "upstream_version": "1.22.4"
+        }
+      }
+    },
+    "base.js": {
+      "label": "弹幕解析",
+      "impact": "弹幕多的集首次加载会变慢",
+      "compatible": {
+        "93f60383dad8c1b3bd417a599a4dbd64e4011125254a62160a36b2ce7807a76f": "1.22.3"
+      },
+      "variants": {
+        "85cbc347b7d240443c3803b07888f93998a975c3c8ad8f427cc58281b2226d41": {
+          "file": "base/85cbc347b7d2.js",
+          "upstream_version": "1.22.4"
         }
       }
     }
