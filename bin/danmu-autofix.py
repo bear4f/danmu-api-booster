@@ -9,6 +9,9 @@
 2. 对了就锁定：第一次核对无误时，把"这部剧这一季 -> 这个条目"写成规则
    （综艺按播出日期逐集对齐，跳过平台多出来的特别篇/加更），以后每集都固定走它，
    不会因为各个源响应快慢不同跳到别的季/年份。
+   综艺另外按"第N期上/下"核对：TMDB 分集名和平台分集标题对不上（配到了先导片/游戏特辑/直播回放）
+   就算错。各源（360、腾讯……）把特辑插在不同位置，谁先返回就按谁的顺序数集数，所以把这些特辑的
+   标题加进 EPISODE_TITLE_FILTER，让各源的正片顺序一致。
 3. 错了就修：在同名剧的搜索结果里找年份/日期对得上的条目生成规则；已锁定的季如果新上的集
    对不上（平台中途插了特别篇），连同原条目一起按日期重新对齐。
 4. 你手动改选：自动匹配后 15 分钟内你在同一设备搜索同名剧并改看别的条目，就按你的选择写规则，
@@ -47,6 +50,8 @@ STATE = f"{bc.CACHE}/autofix-state.json"
 REPORT = bc.REPORT
 CONTAINER = bc.CONTAINER
 RULE_KEY = "AUTO_MATCH_MAPPING_TABLE="
+FILTER_KEY = "EPISODE_TITLE_FILTER="
+FAILED_RULES = set()          # 最近日志里服务端报"目标找不到"的规则原文
 
 EXCLUDE_IP_PREFIXES = bc.EXCLUDE_IP_PREFIXES  # 本机、容器网桥、booster.conf 里的 SELF_IPS
 CORRECTION_WINDOW = 15 * 60   # 自动匹配后多久内的手动改选算"纠正"
@@ -138,7 +143,8 @@ def tmdb_season(state, title, s, need_ep=None):
     if c and time.time() - c["t"] < 3 * 86400:
         stale = (need_ep and c["d"] and str(need_ep) not in c["d"]["eps"] and time.time() - c["t"] > 6 * 3600)
         if not stale:
-            return c["d"]
+            if c["d"] is None or "names" in c["d"]:
+                return c["d"]
     try:
         show = tmdb_show(state, title)
         d = None
@@ -150,7 +156,8 @@ def tmdb_season(state, title, s, need_ep=None):
             eps = {str(x["episode_number"]): x["air_date"] for x in se.get("episodes", []) if x.get("air_date")}
             first = se.get("air_date") or (min(eps.values()) if eps else None)
             if first:
-                d = {"year": int(first[:4]), "eps": eps, "n": len(se.get("episodes", []))}
+                d = {"year": int(first[:4]), "eps": eps, "n": len(se.get("episodes", [])),
+                     "names": {str(x["episode_number"]): x.get("name") or "" for x in se.get("episodes", [])}}
     except Exception:
         return None  # 网络问题不缓存
     state["tmdb"][key] = {"t": time.time(), "d": d}
@@ -262,6 +269,51 @@ def norm_ep(title):
     return re.sub(r"^【[^】]*】\s*", "", title or "").strip()
 
 
+PART = re.compile(r"^(?:20\d\d[-./]?\d\d[-./]?\d\d期?\s*)?第\s*([零一二两三四五六七八九十\d]+)\s*期\s*[（(]?([上中下])?(?:集|部|篇)?[)）]?\s*(?:$|[：:\s])")
+
+
+def part_key(title):
+    """综艺正片的"第N期上/下" -> (N, "上")；加更、特辑、先导片等返回 None。"""
+    m = PART.match(norm_ep(title))
+    n = cn2int(m.group(1)) if m else None
+    return (n, m.group(2) or "") if n else None
+
+
+def same_part(a, b):
+    return bool(a and b and a[0] == b[0] and (a[1] == b[1] or not a[1] or not b[1]))
+
+
+def aired(exp):
+    """已经播出的集号（TMDB 会提前列出没播的集，名字是"第 N 集"）。"""
+    last = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    return sorted(int(n) for n, d in exp["eps"].items() if d <= last)
+
+
+def title_season(tgt):
+    """规则目标里该写的季号。1.22.4 起服务端按季号过滤搜索结果：目标标题写明"第N季"时
+    必须写 SN，写 S01 一条也搜不到；标题没写季号的写 S01。"""
+    m = re.search(r"第([零一二两三四五六七八九十\d]+)季|\bSeason\s*(\d+)", strip_meta(tgt), re.I)
+    return (cn2int(m.group(1) or m.group(2)) if m else None) or 1
+
+
+def seg_rules(title, s, tgt, runs, plat=""):
+    """[[n0, k0, n1, k1], …]（剧集 n0~n1 对平台第 k0~k1 条）-> 规则列表，最后一段不封口。"""
+    left, right = f"{title} S{s:02d}", f"{tgt} S{title_season(tgt):02d}"
+    out = [f"{left}E{a:02d}~{b:02d} -> {right}E{k:02d}~{j:02d}{plat}" for a, k, b, j in runs[:-1]]
+    a, k = runs[-1][:2]
+    return out + [f"{left}E{a:02d} -> {right}E{k:02d}{plat}"]
+
+
+def to_runs(pairs):
+    runs = []
+    for n, k in pairs:
+        if runs and n == runs[-1][2] + 1 and k == runs[-1][3] + 1:
+            runs[-1][2], runs[-1][3] = n, k
+        else:
+            runs.append([n, k, n, k])
+    return runs
+
+
 def parse_query(q):
     m = re.match(r"^(?P<t>.+?)[\s._\-]*S(?P<s>\d{1,2})E(?P<e>\d{1,4})\b", q.strip(), re.I)
     if not m:
@@ -299,6 +351,10 @@ def read_events(minutes):
                 if e["path"].endswith("/api/v2/match") and "q" not in e:
                     e["q"] = q
                     break
+        elif "[auto-match-mapping] Target failed for " in msg:
+            fm = re.search(r'Target failed for "(.+?)", falling back', msg)
+            if fm:
+                FAILED_RULES.add(fm.group(1).strip())
         elif "[LogVar-API] comment title... " in msg:
             title = msg.split("comment title... ", 1)[1].strip()
             for e in reversed(events):
@@ -338,35 +394,78 @@ def rule_key(rule):
     return (core(p[0]), p[1]) if p else None
 
 
-def write_rules(rules):
+def rule_target(rule):
+    """规则目标 -> (标题, 季号)。"""
+    m = re.match(r"^(.+?)\s+S(\d+)E\d+", rule.split("->", 1)[-1].strip(), re.I)
+    return (m.group(1).strip(), int(m.group(2))) if m else ("", 0)
+
+
+_strict = []
+
+
+def strict_season():
+    """容器里的版本是不是按季号严格过滤目标（1.22.4 起）。"""
+    if not _strict:
+        r = subprocess.run(["docker", "exec", CONTAINER, "grep", "-c", "candidateSeason !== null",
+                            "/app/danmu_api/apis/dandan-api.js"], capture_output=True, text=True, timeout=30)
+        _strict.append((r.stdout.strip() or "0") != "0")
+    return _strict[0]
+
+
+def rule_broken(rule):
+    """规则现在不起作用：服务端刚报过"目标找不到"，或者季号写法是旧版的。"""
+    if rule in FAILED_RULES:
+        return True
+    tgt, ts = rule_target(rule)
+    return ts == 1 and title_season(tgt) != 1 and strict_season()
+
+
+def read_filter(tok):
+    """现在生效的集标题过滤正则（.env 没写就是程序自带的默认值）。"""
+    v = env_get(FILTER_KEY[:-1])
+    if v:
+        return v
+    d = api(tok, "/api/config")
+    return (d.get("originalEnvVars") or {}).get(FILTER_KEY[:-1]) or ""
+
+
+def set_line(lines, key, value):
+    for i, line in enumerate(lines):
+        if line.startswith(key):
+            lines[i] = key + value + "\n"
+            return
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines.append(key + value + "\n")
+
+
+def write_rules(rules, filt=None):
     ts = int(time.time())
     with open(ENV) as f:
         lines = f.readlines()
     with open(f"{ENV}.bak-autofix-{ts}", "w") as f:
         f.writelines(lines)
+    os.chmod(f"{ENV}.bak-autofix-{ts}", 0o600)
     for old in sorted(glob.glob(f"{ENV}.bak-autofix-*"))[:-10]:
         os.remove(old)
-    new = RULE_KEY + ";".join(rules) + "\n"
-    found = False
-    for i, line in enumerate(lines):
-        if line.startswith(RULE_KEY):
-            lines[i], found = new, True
-    if not found:
-        lines.append(new)
+    set_line(lines, RULE_KEY, ";".join(rules))
+    if filt is not None:
+        set_line(lines, FILTER_KEY, filt)
     with open(ENV, "w") as f:  # 原地写，保持文件权限和 inode（容器在监听这个文件热更新）
         f.writelines(lines)
 
 
-def try_rule(tok, q, rules, ok, dry, extra=()):
+def try_rule(tok, q, rules, ok, dry, extra=(), filt=None):
     """写入规则 -> 重新匹配验证（q 和 extra 里的 (查询, 判定) 都要通过）-> 不通过就恢复原规则。
-    返回 (是否成功, 验证时 q 的匹配结果)。"""
+    filt：同时换上的集标题过滤正则。返回 (是否成功, 验证时 q 的匹配结果)。"""
     rules = [rules] if isinstance(rules, str) else list(rules)
     before = read_rules()
+    old_filt = env_get(FILTER_KEY[:-1]) if filt is not None else None
     key = rule_key(rules[0])
     after = [r for r in before if rule_key(r) != key] + rules
     if dry:
         return True, None
-    write_rules(after)
+    write_rules(after, filt)
     last, good = None, False
     try:  # 中途被杀（SIGTERM）也会走 finally 把规则恢复，不留没验证过的规则
         for _ in range(6):
@@ -383,7 +482,7 @@ def try_rule(tok, q, rules, ok, dry, extra=()):
                 break
     finally:
         if not good:
-            write_rules(before)
+            write_rules(before, old_filt)
     return good, last
 
 
@@ -403,16 +502,16 @@ def handle_correction(tok, ev, auto, chosen, idx, dry, state=None):
     plat_sfx = f" @{plat}" if plat else ""
     ks = []
     n = ep_number(l1.get("title"))
-    for k in [n, i1 + 1]:
+    for k in [n, list_index(tok, a1.get("animeId"), l1.get("title")), i1 + 1]:
         if k and k not in ks:
             ks.append(k)
     want_title = norm_ep(l1.get("title"))
     ok = lambda m: m.get("episodeId") == chosen["cid"] or norm_ep(m.get("episodeTitle")) == want_title
     for k in ks:
         if k - (e - 1) >= 1:
-            rule = f"{title} S{s:02d}E01 -> {tgt} S01E{k - (e - 1):02d}{plat_sfx}"
+            rule = seg_rules(title, s, tgt, [[1, k - (e - 1)]], plat_sfx)[0]
         else:
-            rule = f"{title} S{s:02d}E{e:02d} -> {tgt} S01E{k:02d}{plat_sfx}"
+            rule = seg_rules(title, s, tgt, [[e, k]], plat_sfx)[0]
         good, res = try_rule(tok, q, rule, ok, dry)
         if good:
             if state is not None and not dry:
@@ -483,20 +582,10 @@ def date_rules(tok, title, s, exp, cand, tgt):
                 break
     if len(pairs) < max(2, len(exp["eps"]) * 0.5):
         return None
-    runs = []
-    for n, k in pairs:
-        if runs and n == runs[-1][2] + 1 and k == runs[-1][3] + 1:
-            runs[-1][2], runs[-1][3] = n, k
-        else:
-            runs.append([n, k, n, k])
+    runs = to_runs(pairs)
     if len(runs) == 1 or len(runs) > 15:
         return None  # 一段就用普通规则；太碎说明对不齐
-    rules = []
-    for i, (n0, k0, n1, k1) in enumerate(runs):
-        if i == len(runs) - 1:
-            rules.append(f"{title} S{s:02d}E{n0:02d} -> {tgt} S01E{k0:02d}")
-        else:
-            rules.append(f"{title} S{s:02d}E{n0:02d}~{n1:02d} -> {tgt} S01E{k0:02d}~{k1:02d}")
+    rules = seg_rules(title, s, tgt, runs)
     return rules, [r[0] for r in runs]
 
 
@@ -514,6 +603,15 @@ def dates_ok(tok, state, anime_id):
     ok = not (len(ds) >= 4 and max(ds.count(d) for d in set(ds)) > 0.4 * len(ds))
     state["tmdb"][key] = {"t": time.time(), "d": ok}
     return ok
+
+
+def list_index(tok, anime_id, ep_title):
+    """这一集在服务端过滤后的分集列表里排第几（规则里的集号就是按这个列表数的），找不到返回 None。"""
+    try:
+        eps = api(tok, f"/api/v2/bangumi/{anime_id}")["bangumi"]["episodes"]
+    except Exception:
+        return None
+    return next((k for k, x in enumerate(eps, 1) if norm_ep(x.get("episodeTitle")) == norm_ep(ep_title)), None)
 
 
 def numbered(tok, anime_id):
@@ -542,18 +640,7 @@ def fix_extra(tok, q, cur, dry, state, why):
         state["handled"][f"season|{core(title)}|{s}"] = time.time() - 86400 + 3600
         return "missing"
     tgt = re.sub(r"\s*from\s+\S+\s*$", "", cur.get("animeTitle", "")).strip()
-    runs = []
-    for n, k in enumerate(idx, 1):
-        if runs and k == runs[-1][3] + 1:
-            runs[-1][2], runs[-1][3] = n, k
-        else:
-            runs.append([n, k, n, k])
-    rules = []
-    for i, (n0, k0, n1, k1) in enumerate(runs):
-        if i == len(runs) - 1:
-            rules.append(f"{title} S{s:02d}E{n0:02d} -> {tgt} S01E{k0:02d}")
-        else:
-            rules.append(f"{title} S{s:02d}E{n0:02d}~{n1:02d} -> {tgt} S01E{k0:02d}~{k1:02d}")
+    rules = seg_rules(title, s, tgt, to_runs(list(enumerate(idx, 1))))
     def want(n):
         w = {"animeTitle": cur["animeTitle"], "episodeTitle": eps[idx[n - 1] - 1].get("episodeTitle")}
         return lambda m: same_ep(m, w)
@@ -584,7 +671,7 @@ def pin(tok, q, m0, exp, dry, state):
     各个源响应快慢不同而跳到别的季/年份。写入后用几集重新匹配验证，结果和锁定前一致才保留。"""
     title, s, e = parse_query(q)
     tgt = re.sub(r"\s*from\s+\S+\s*$", "", m0.get("animeTitle", "")).strip()
-    k = m0.get("k")
+    k = list_index(tok, m0.get("animeId"), m0.get("episodeTitle")) or m0.get("k")
     if not tgt or not k:
         return False
     pk = f"pin|{core(title)}|{s}"
@@ -612,25 +699,132 @@ def pin(tok, q, m0, exp, dry, state):
                 continue
             if b and b.get("animeTitle") == m0.get("animeTitle"):
                 extra.append((qn, (lambda bb: lambda m: same(m, bb))(b)))
+    plain = seg_rules(title, s, tgt, [[1, k - (e - 1)] if k - (e - 1) >= 1 else [e, k]], plat)
     dr = None
     if exp and ud and m0.get("animeId"):
         dr = date_rules(tok, title, s, exp, {"animeId": m0["animeId"], "animeTitle": m0["animeTitle"]}, tgt)
     if dr:
         rules = dr[0]
-    elif k - (e - 1) >= 1:
-        rules = [f"{title} S{s:02d}E01 -> {tgt} S01E{k - (e - 1):02d}{plat}"]
     else:
-        rules = [f"{title} S{s:02d}E{e:02d} -> {tgt} S01E{k:02d}{plat}"]
+        rules = plain
     good, _ = try_rule(tok, q, rules, ok, dry, extra)
     if not good and dr:
-        rules = [f"{title} S{s:02d}E01 -> {tgt} S01E{k - (e - 1):02d}{plat}"] if k - (e - 1) >= 1 else \
-            [f"{title} S{s:02d}E{e:02d} -> {tgt} S01E{k:02d}{plat}"]
+        rules = plain
         good, _ = try_rule(tok, q, rules, ok, dry, extra)
     if not good:
         print(f"{now_s()} pin {q} 未通过验证，不锁定：{'; '.join(rules)}", flush=True)
     if good:
         report(f"📌 已锁定：{q} 匹配「{desc(m0)}」核对无误，固定这一季以后都走这个条目，规则：{'; '.join(rules)}", dry)
     return good
+
+
+def extra_frag(ep_title):
+    """特辑标题 -> 只认这一条的过滤片段。标点各源写法不一，用通配；太短会误伤别的剧，返回 None。"""
+    t = re.sub(r"\s*20\d\d-\d\d-\d\d期?\s*$", "", norm_ep(ep_title))
+    words = re.findall(r"[一-鿿A-Za-z0-9]+", t)
+    out, n = [], 0
+    for w in words:
+        out.append(w[:14 - n])
+        n += len(out[-1])
+        if n >= 14:
+            break
+    return ".{1,4}".join(out) if n >= 7 else None
+
+
+def align_parts(tok, q, m0, exp, dry, state, bad, why, have_rule, force=False):
+    """综艺整季按"第N期上/下"对齐。不适用（TMDB 和平台都没有期号，或对不齐）返回 None，走原来的逻辑。
+
+    同一季在 360 和腾讯等源各有一个条目，规则的目标标题一样、分不出来，谁先返回用谁；而 360 会把
+    游戏特辑、直播回放插在正片前面或中间，同一个集号在两边就不是同一集。所以把这些特辑加进
+    EPISODE_TITLE_FILTER，各条目剩下的都只有正片、顺序一致，再写一条普通规则固定年份/季。"""
+    title, s, e = parse_query(q)
+    pk = f"part|{core(title)}|{s}"
+    if not force and time.time() - state["handled"].get(pk, 0) < 86400:
+        return None
+    ns = aired(exp)
+    if len(ns) < 2 or e not in ns:
+        return None
+    state["handled"][pk] = time.time()
+    if not bad and year_of(m0.get("animeTitle")) != exp["year"]:
+        bad, why = True, f"年份 {year_of(m0.get('animeTitle'))}，TMDB 该季是 {exp['year']} 年"
+    entries = []
+    for c in api(tok, "/api/v2/search/anime?keyword=" + urllib.parse.quote(title)).get("animes", []):
+        at = c.get("animeTitle", "")
+        if year_of(at) != exp["year"] or BAD_WORDS.search(at) or core(at) != core(title):
+            continue
+        try:
+            eps = [x.get("episodeTitle") for x in api(tok, f"/api/v2/bangumi/{c['animeId']}")["bangumi"]["episodes"]]
+        except Exception:
+            continue
+        if eps:
+            entries.append((re.sub(r"\s*from\s+\S+\s*$", "", at).strip(), eps, [part_key(t) for t in eps]))
+    want = {n: part_key(exp["names"].get(str(n))) for n in ns}
+    if not all(want.values()):
+        # TMDB 分集名不带期号：平台正片数正好等于已播集数时，按期号顺序一一对应
+        want = None
+        for _, _, keys in entries:
+            ks = sorted({k for k in keys if k}, key=lambda k: (k[0], " 上中下".find(k[1]) if k[1] else 0))
+            if len(ks) == len(ns) and ns == list(range(1, len(ns) + 1)) and ks[0][0] == 1:
+                want = dict(zip(ns, ks))
+                break
+    if not want or len(set(want.values())) != len(want):
+        return None
+    good = [x for x in entries if len(set(want.values()) & set(x[2])) >= max(2, 0.8 * len(want)) and want[e] in x[2]]
+    if not good:
+        return None
+    # 规则能指定平台：只看一个平台的条目（优先现在用的平台），别的平台怎么排不影响
+    plat_of = lambda x: (re.match(r"^【([^】&]+)】", next(t for t, k in zip(x[1], x[2]) if k)) or [None, ""])[1]
+    cur_pl = re.match(r"^【([^】&]+)】", m0.get("episodeTitle") or "")
+    pl = cur_pl.group(1) if cur_pl and any(plat_of(x) == cur_pl.group(1) for x in good) else plat_of(good[0])
+    good = [x for x in good if plat_of(x) == pl]
+    plat = f" @{pl}" if pl else ""
+    airing = len(ns) < exp["n"] or exp["eps"][str(ns[-1])] >= (dt.date.today() - dt.timedelta(days=14)).isoformat()
+    frags = []
+    for _, eps, keys in good:
+        last = max(i for i, k in enumerate(keys) if k)
+        for i, (t, k) in enumerate(zip(eps, keys)):
+            if not k and (i < last or airing):
+                f = extra_frag(t)
+                if f not in frags:
+                    frags.append(f)
+    tgt, eps, keys = good[0]
+    same_tgt = [r for r in read_rules() if strip_meta(rule_target(r)[0]) == strip_meta(tgt)
+                and rule_key(r) != (core(title), s)]
+    mains = [[k for k in x[2] if k] for x in good]  # 去掉特辑后各条目的正片顺序
+    base = max(mains, key=len)
+    filt = None
+    if all(base[:len(x)] == x for x in mains) and None not in frags and len(frags) <= 40 and not (frags and same_tgt):
+        if frags:
+            cur = read_filter(tok)
+            if not cur:
+                return None
+            filt = "|".join([cur] + [f for f in frags if f not in cur.split("|")])
+        keys = base
+    runs = to_runs([(n, keys.index(want[n]) + 1) for n in ns if want[n] in keys])
+    if len(runs) > 25:
+        return None
+    if runs[0][0] == runs[0][1] and len(runs) == 1:
+        runs = [[1, 1]]
+    rules = seg_rules(title, s, tgt, runs, plat)
+    if not bad and not frags and have_rule:
+        return "ok"  # 各源顺序本来就一致，规则也有效
+    def ok_for(n):
+        return lambda m: bool(m) and year_of(m.get("animeTitle")) == exp["year"] and \
+            same_part(part_key(m.get("episodeTitle")), want[n])
+    have = [n for n in ns if want[n] in keys]
+    probes = [n for n in dict.fromkeys([have[0], have[len(have) // 2], have[-1]]) if n != e]
+    extra = [(f"{title} S{s:02d}E{n:02d}", ok_for(n)) for n in probes]
+    done, res = try_rule(tok, q, rules, ok_for(e), dry, extra, filt)
+    if not done:
+        report(f"⚠️ {q} →「{desc(m0)}」{'（' + why + '）' if bad else ''}，按「第N期」对齐验证不通过，已撤回", dry)
+        return None
+    note = f"，并过滤掉 {len(frags)} 条混在正片里的特辑/直播回放" if filt else ""
+    if bad:
+        report(f"✅ 已修正：{q} 原匹配「{desc(m0)}」（{why}）→「{desc(res) if res else tgt}」（整季按「第N期」对齐{note}），"
+               f"规则：{'; '.join(rules)}", dry)
+        return "fixed"
+    report(f"📌 已锁定：{q} 匹配「{desc(m0)}」核对无误，整季按「第N期」对齐{note}，规则：{'; '.join(rules)}", dry)
+    return "ok"
 
 
 def handle_auto(tok, q, m0, dry, state, audit=False):
@@ -651,6 +845,9 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
         bad = v == "bad"
         if not bad and is_extra(tok, m0):
             bad, why = True, "匹配到的是花絮/特辑，不是正片"
+        name = exp["names"].get(str(e), "")
+        if not bad and part_key(name) and not same_part(part_key(name), part_key(m0.get("episodeTitle"))):
+            bad, why = True, f"TMDB 这一集是「{name}」"
     else:
         bad, why = (s0 is not None and s0 != s), f"标题是第{s0}季"
         if not bad and not audit and ep_number(m0.get("episodeTitle")) is None:
@@ -660,7 +857,17 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
                 report(f"⚠️ 集数可疑（只报告）：{q} 匹配到「{desc(m0)}」，标题里没有集/期号，可能是花絮或片段", dry)
     if not bad and not exp and is_extra(tok, m0):
         bad, why = True, "匹配到的是花絮/特辑，不是正片"
-    have_rule = any(rule_key(r) == (core(title), s) for r in read_rules())
+    mine = [r for r in read_rules() if rule_key(r) == (core(title), s)]
+    have_rule = bool(mine) and not any(rule_broken(r) for r in mine)
+    user_set = bool(mine) and (core(title), s) in {tuple(x) for x in state.get("user_keys", [])}
+    if exp and not user_set:
+        try:
+            r = align_parts(tok, q, m0, exp, dry, state, bad, why, have_rule, force=audit)
+        except Exception as ex:
+            print(f"{now_s()} {q} 按期号对齐出错：{ex}", flush=True)
+            r = None
+        if r:
+            return r
     if not bad:
         # 有正面证据才锁定：TMDB 日期/年份核对通过，或没有 TMDB 时集号和季号都对得上
         sure = (exp and v == "ok") or (not exp and ep_number(m0.get("episodeTitle")) == e
@@ -672,18 +879,19 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
     if not audit and time.time() - state["handled"].get(hk, 0) < 86400:
         return "skip"
     state["handled"][hk] = time.time()
-    if have_rule and (core(title), s) in {tuple(x) for x in state.get("user_keys", [])}:
+    if user_set:
         report(f"⚠️ 匹配可疑：{q} →「{desc(m0)}」（{why}），但这一季是你手动选过的，未改动，需人工确认", dry)
         return "rule-exists"
     try:
         cur = m0 if audit else match(tok, q)
         if not audit and cur and not is_extra(tok, cur) and \
+                not why.startswith("TMDB 这一集是") and \
                 (verdict(cur, exp, e)[0] == "ok" if exp else season_of(cur.get("animeTitle", "")) == s):
             return "ok"  # 现在已经匹配对了，不加规则
         if cur and is_extra(tok, cur) and (not exp or verdict(cur, exp, e, False)[0] != "bad"):
             return fix_extra(tok, q, cur, dry, state, why)
         # 已有规则但这一集对不上（多半是新上的集，平台插了特别篇），连同当前条目一起重新对齐
-        order = candidates(tok, title, cur, keep_cur=have_rule)
+        order = candidates(tok, title, cur, keep_cur=bool(mine))
     except Exception as ex:
         report(f"⚠️ 匹配可疑：{q} →「{desc(m0)}」（{why}），搜索候选失败：{ex}", dry)
         return "error"
@@ -709,7 +917,7 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
         order = [ct for ct in order if season_of(ct[0]["animeTitle"]) == s][:5]
         extra = []
     for c, tgt in order:
-        rules, chk = [f"{title} S{s:02d}E01 -> {tgt} S01E01"], extra
+        rules, chk = seg_rules(title, s, tgt, [[1, 1]]), extra
         dr = date_rules(tok, title, s, exp, c, tgt) if exp else None
         if exp and rank(c and (c, tgt))[0] == 2 and not dr:
             continue
@@ -719,7 +927,7 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
             chk = [(f"{title} S{s:02d}E{n:02d}", ok_for(n)) for n in starts]
         good, res = try_rule(tok, q, rules, ok, dry, chk)
         if not good and dr:  # 分段对不上就退回普通规则再试一次
-            rules = [f"{title} S{s:02d}E01 -> {tgt} S01E01"]
+            rules = seg_rules(title, s, tgt, [[1, 1]])
             good, res = try_rule(tok, q, rules, ok, dry, extra)
         if good:
             note = f"（按播出日期分 {len(rules)} 段对齐，跳过了平台多出的特别篇）" if len(rules) > 1 else ""
@@ -752,9 +960,36 @@ def run_audit(tok, names, dry, state):
             if not m:
                 print(f"{q}: 无匹配", flush=True)
                 continue
-            r = handle_auto(tok, q, {"animeTitle": m.get("animeTitle"), "episodeTitle": m.get("episodeTitle")},
-                            dry, state, audit=True)
+            r = handle_auto(tok, q, {"animeTitle": m.get("animeTitle"), "episodeTitle": m.get("episodeTitle"),
+                                      "animeId": m.get("animeId")}, dry, state, audit=True)
             print(f"{r:12} {q} -> {desc(m)}", flush=True)
+
+
+def repair_rules(tok, dry, state):
+    """升级后失效的规则（目标写了"第N季"却还是 S01）不等下次播放，每轮重新核对 1 部。"""
+    for r in read_rules():
+        key = rule_key(r)
+        tgt, ts = rule_target(r)
+        if not key or ts != 1 or title_season(tgt) == 1:
+            continue
+        hk = f"broken|{key[0]}|{key[1]}"
+        if time.time() - state["handled"].get(hk, 0) < 86400 or not strict_season():
+            continue
+        state["handled"][hk] = time.time()
+        if [key[0], key[1]] in state.get("user_keys", []):
+            # 你手动选过的：目标不变，只把季号写对
+            mine = [x for x in read_rules() if rule_key(x) == key]
+            new = [re.sub(r"(->.*\s)S01E", rf"\g<1>S{title_season(tgt):02d}E", x) for x in mine]
+            q = new[0].split("->")[0].split("~")[0].strip()
+            want = strip_meta(tgt)
+            good, res = try_rule(tok, q, new, lambda m: strip_meta(m.get("animeTitle", "")) == want, dry)
+            report(f"{'🔧 已更新规则写法' if good else '⚠️ 规则写法更新后验证不通过，已撤回'}（新版按季号过滤）：{q} →「{desc(res)}」", dry)
+            return
+        q = r.split("->")[0].split("~")[0].strip()
+        m = match(tok, q)
+        if m:
+            print(f"{now_s()} 复查失效规则 {q}: {handle_auto(tok, q, dict(m), dry, state)}", flush=True)
+        return
 
 
 def save_state(state, dry):
@@ -840,6 +1075,10 @@ def main():
     events = read_events(args.minutes)
     idx = load_animes()
     hills_pc = 0
+    try:
+        repair_rules(tok, dry, state)
+    except Exception as ex:
+        print(f"{now_s()} 复查失效规则出错：{ex}", flush=True)
 
     for i, ev in enumerate(events):
         ip = ev.get("ip", "")
