@@ -5,6 +5,7 @@
 可以同时有多个上游版本的补丁。每个文件单独判断：
 - 已是某个补丁版：不动。
 - 是清单里某个上游原版：拷入对应补丁版，最后统一重启一次容器。
+- 是本仓库打过、但仓库里已经改过的旧补丁版：对照镜像里的原版文件，换成新补丁版。
 - 是清单里标明不需要补丁的版本（compatible）：不动。
 - 都不是（上游改了这个文件，仓库还没适配）：不动，只提醒一次；仓库适配后自动更新会补上。
 
@@ -20,6 +21,7 @@ import boostconf as bc  # noqa: E402
 
 APP_DIR = "/app/danmu_api"
 STATE = f"{bc.CACHE}/patch-state.json"
+MARK = "补丁]"  # 每个补丁版文件的注释里都有，用来认出"这个文件是本仓库改过的"
 
 
 def sha_file(path):
@@ -44,6 +46,17 @@ def container_shas(files):
     return {os.path.basename(p): h for h, p in (l.split() for l in r.stdout.splitlines() if l.strip())}
 
 
+def image_sha(name, info):
+    """容器里的文件带本仓库的补丁标记时，返回镜像里原版文件的 sha256；不是本仓库改过的返回 None。"""
+    path = container_path(name, info)
+    if subprocess.run(["docker", "exec", bc.CONTAINER, "grep", "-qF", MARK, path], capture_output=True, timeout=30).returncode != 0:
+        return None
+    img = subprocess.run(["docker", "inspect", "-f", "{{.Image}}", bc.CONTAINER], capture_output=True, text=True, timeout=30).stdout.strip()
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sha256sum", img, path],
+                       capture_output=True, text=True, timeout=60)
+    return r.stdout.split()[0] if r.returncode == 0 and r.stdout else None
+
+
 def plan(files, cur):
     """返回 [(文件名, 中文名, 状态, 补丁文件路径)]，状态：patched / ok（不需要补丁）/ apply / unknown / missing。"""
     out = []
@@ -60,7 +73,11 @@ def plan(files, cur):
         elif h in variants:
             out.append((name, info["label"], "apply", os.path.join(bc.PATCH_DIR, variants[h]["file"])))
         else:
-            out.append((name, info["label"], "unknown", h))
+            orig = image_sha(name, info)
+            if orig in variants:
+                out.append((name, info["label"], "apply", os.path.join(bc.PATCH_DIR, variants[orig]["file"])))
+            else:
+                out.append((name, info["label"], "unknown", h))
     return out
 
 
