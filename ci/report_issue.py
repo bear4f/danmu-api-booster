@@ -46,7 +46,7 @@ def main():
         f"- 版本：{res['version']}", f"- 镜像：`{res['image']}`", "",
         "## 问题", *[f"- [ ] {p['msg']}" for p in problems], "",
         "## 已兼容", *[f"- {n}" for n in res["notes"]], "",
-        "移植方法见 [PORTING.md](../blob/main/PORTING.md)。云端适配任务会据此提 PR；合并后各服务器 6 小时内自动更新。",
+        "移植方法见 [PORTING.md](../blob/main/PORTING.md)。云端适配任务会据此提 PR；在此之前各服务器停在旧版；合并后 6 小时内自动更新脚本、再升级镜像。",
         "", "```json", json.dumps(problems, ensure_ascii=False, indent=1), "```",
     ])
     if open_issues:
@@ -54,7 +54,7 @@ def main():
         gh("issue", "edit", n, "--title", title, "--body", body)
     else:
         url = gh("issue", "create", "--title", title, "--body", body, "--label", LABEL).strip()
-        telegram(f"弹幕增强 · 上游更新需要适配\n{title}\n云端任务会自动移植并提 PR，好了会再通知你。\n{url}")
+        telegram(f"弹幕增强 · 上游更新需要适配\n{title}\n服务器先留在旧版。云端任务会自动移植并提 PR，好了会再通知你。\n{url}")
 
 
 if __name__ == "__main__":

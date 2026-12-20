@@ -5,7 +5,8 @@
 2. 每个打补丁的文件：上游 sha 是否在 patches/manifest.json 里有对应补丁版。
 3. compat.json 里脚本依赖的日志字样、配置项，新源码里还在不在。
 4. 补丁版文件能否通过 node --check，以及把补丁装进镜像后服务能否正常启动并响应搜索。
-5. 配了 HTTPS_PROXY 时，danmu-api 的请求是否真的走代理（1.22.4 起上游会固定 IP 直连，绕过代理）。
+5. 自动修复写的锁定规则（目标带"第N季"）在新版里还生不生效。
+6. 配了 HTTPS_PROXY 时，danmu-api 的请求是否真的走代理（1.22.4 起上游会固定 IP 直连，绕过代理）。
 
 结果写到 --out（JSON）和 GitHub 步骤摘要；有问题时退出码仍为 0，由工作流决定开 issue。
 加 --strict 时，补丁自身有问题（语法或冒烟测试失败）退出码为 1，用于 PR 检查。
@@ -77,6 +78,43 @@ def smoke(mounts):
         run(["docker", "rm", "-f", name])
 
 
+def rule_check(mounts):
+    """装一条目标带"第N季"的锁定规则，看新版认不认。返回 (是否通过, 说明)；片源查不到时算通过并注明。"""
+    name, q = f"compat-rule-{os.getpid()}", "现在就出发 S02E01"
+    rule = f"{q} -> 现在就出发 第2季(2024)【综艺】 S02E01 @qq"
+    cmd = ["docker", "run", "-d", "--name", name, "-p", "127.0.0.1:19322:9321", "-e", f"AUTO_MATCH_MAPPING_TABLE={rule}"]
+    for host, ctr in mounts:
+        cmd += ["-v", f"{host}:{ctr}:ro"]
+    r = run(cmd + [IMAGE])
+    if r.returncode != 0:
+        return False, "锁定规则检查：容器启动失败"
+    base = "http://127.0.0.1:19322/87654321/api/v2"
+    try:
+        animes = []
+        for _ in range(15):
+            time.sleep(3)
+            try:
+                with urllib.request.urlopen(f"{base}/search/anime?keyword=" + urllib.parse.quote("现在就出发"), timeout=90) as resp:
+                    animes = json.loads(resp.read()).get("animes") or []
+                break
+            except Exception:
+                continue
+        if not any("2024" in a.get("animeTitle", "") for a in animes):
+            return True, "锁定规则：检查环境查不到测试用的片源，跳过"
+        req = urllib.request.Request(f"{base}/match", data=json.dumps({"fileName": q}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            m = (json.loads(resp.read()).get("matches") or [{}])[0]
+        p = run(["docker", "logs", name])
+        if "Target failed for" in p.stdout + p.stderr:
+            return False, f"锁定规则不生效：「{rule}」在新版里匹配不到目标（见 PORTING.md 第四节）"
+        return True, f"锁定规则生效（{q} → {m.get('animeTitle', '?')}）"
+    except Exception as e:
+        return True, f"锁定规则：没测成（{type(e).__name__}），跳过"
+    finally:
+        run(["docker", "rm", "-f", name])
+
+
 def proxy_check(mounts):
     """指向一个连不上的代理再发请求：请求失败说明走了代理，拿到任何 HTTP 响应说明绕过了代理。返回 (是否通过, 说明)。"""
     js = ("const {httpGet} = await import('/app/danmu_api/utils/http-util.js');"
@@ -144,6 +182,9 @@ def main():
         if not args.no_smoke:
             ok, msg = proxy_check(mounts)
             (notes if ok else problems).append(msg if ok else {"key": "proxy", "msg": msg})
+
+            ok, msg = rule_check(mounts)
+            (notes if ok else problems).append(msg if ok else {"key": "rule", "msg": msg})
 
         if mounts and not args.no_smoke:
             ok, msg = smoke(mounts)

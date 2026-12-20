@@ -21,7 +21,8 @@ case "${1:-help}" in
     echo "danmu-api: $(get CONTAINER || true) @ $DANMU_DIR   API: $(get API_BASE)"
     echo "播放器请求来源: $( [ -n "$(get ACCESS_LOG)" ] && echo "反代日志 $(get ACCESS_LOG)" || echo 容器日志)"
     echo "推送: $( [ -n "$(get NOTIFY)" ] && get NOTIFY || echo 未设置（运行 danmu-booster notify）)"
-    echo "自动更新: $( [ "$(get AUTO_UPDATE)" = 0 ] && echo 关 || echo 开)"
+    echo "脚本自动更新: $( [ "$(get AUTO_UPDATE)" = 0 ] && echo 关 || echo 开)"
+    python3 "$BIN/danmu-image.py" --status
     python3 - "$HOME_DIR" <<'PY'
 import sys, os
 sys.path.insert(0, os.path.join(sys.argv[1], "bin"))
@@ -50,6 +51,7 @@ PY
   test)      python3 "$BIN/danmu-selfcheck.py" --test ;;
   check)     python3 "$BIN/danmu-selfcheck.py" --full ;;
   update)    python3 "$BIN/danmu-booster-update.py" --now ;;
+  upgrade)   shift; python3 "$BIN/danmu-image.py" --now "$@" ;;
   patch)     python3 "$BIN/danmu-patch.py" ;;
   autofix)   shift; python3 "$BIN/danmu-autofix.py" "$@" ;;
   report)    tail -n "${2:-30}" "$DANMU_DIR/autofix-report.log" ;;
@@ -69,6 +71,7 @@ danmu-booster <命令>
   test        发一条测试推送
   check       立即完整自检并打印结果
   update      立即从仓库更新脚本
+  upgrade     检查 danmu-api 新版，适配好了就升级（--force 没适配也升 / --rollback 退回上一版）
   patch       立即检查并打补丁
   autofix     运行自动修复（如 --dry-run --minutes 600）
   report [N]  看最近 N 条报告

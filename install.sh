@@ -3,7 +3,7 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/bear4f/danmu-api-booster/main/install.sh)
 #
 # 已经装了 danmu-api：自动找到容器、配置目录和端口，只装增强脚本。
-# 还没装：先用 docker compose 装好 danmu-api（附带 watchtower 自动更新镜像），再装增强脚本。
+# 还没装：先用 docker compose 装好 danmu-api（出新版时等补丁适配好再自动升级），再装增强脚本。
 #
 # 可选环境变量：
 #   CONTAINER=danmu-api        容器名（默认自动找 logvar/danmu-api 镜像的容器；指定的名字不存在则用这个名字新装）
@@ -169,6 +169,8 @@ if [ ! -f "$CONF" ]; then
     EXTRA_IPS=$(grep -oE '^EXCLUDE_IP_PREFIXES = \([^)]*\)' "$OLD" | grep -oE '"[0-9][0-9.]+[0-9]"' | tr -d '"' | grep -vE '^(127|172)\.' | paste -sd, - || true)
     [ -z "$EXTRA_IPS" ] || SELF_IP=$(printf '%s,%s' "$SELF_IP" "$EXTRA_IPS" | tr ',' '\n' | awk 'NF && !s[$0]++' | paste -sd, -)
   fi
+  # 新装的由本脚本负责升级；已有的容器不擅自改升级方式（带安装脚本装的 watchtower 时会自动接管）
+  if [ -n "${FRESH:-}" ]; then UPGRADE_LINE="AUTO_UPGRADE=1"; else UPGRADE_LINE="#AUTO_UPGRADE=1"; fi
   umask 077
   cat > "$CONF" <<EOF
 # danmu-booster 配置（安装时自动探测生成；改完不用重启，下一轮定时任务生效）
@@ -184,6 +186,8 @@ TMDB_PROXY=$TMDB_PROXY
 # 每天从仓库自动更新脚本和补丁：1 开 / 0 关
 AUTO_UPDATE=1
 NOTIFY_UPDATES=1
+# danmu-api 镜像出新版：1 等补丁适配好、检查通过后自动升级 / 0 只手动升级（danmu-booster upgrade）
+${UPGRADE_LINE}
 REPO=$REPO
 BRANCH=$BRANCH
 # 推送设置请运行：danmu-booster notify

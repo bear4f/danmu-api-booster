@@ -290,7 +290,7 @@ def aired(exp):
 
 
 def title_season(tgt):
-    """规则目标里该写的季号。1.22.4 起服务端按季号过滤搜索结果：目标标题写明"第N季"时
+    """规则目标里该写的季号。上游 2026-12 起（1.22.3 后期的镜像就有）按季号过滤搜索结果：目标标题写明"第N季"时
     必须写 SN，写 S01 一条也搜不到；标题没写季号的写 S01。"""
     m = re.search(r"第([零一二两三四五六七八九十\d]+)季|\bSeason\s*(\d+)", strip_meta(tgt), re.I)
     return (cn2int(m.group(1) or m.group(2)) if m else None) or 1
@@ -404,7 +404,7 @@ _strict = []
 
 
 def strict_season():
-    """容器里的版本是不是按季号严格过滤目标（1.22.4 起）。"""
+    """容器里的版本是不是按季号严格过滤目标（上游 2026-12 起）。"""
     if not _strict:
         r = subprocess.run(["docker", "exec", CONTAINER, "grep", "-c", "candidateSeason !== null",
                             "/app/danmu_api/apis/dandan-api.js"], capture_output=True, text=True, timeout=30)

@@ -28,6 +28,7 @@ DEFAULTS = {
     "TG_TOKEN": "", "TG_CHAT": "", "BARK_URL": "", "NTFY_URL": "",
     "NOTIFY_UPDATES": "1",                  # 脚本自动更新后推送一条说明
     "AUTO_UPDATE": "1",                     # 每天从仓库更新脚本和补丁
+    "AUTO_UPGRADE": "",                     # danmu-api 镜像：1 适配好后自动升级 / 0 只手动升级；没写见 danmu-image.py
     "REPO": "bear4f/danmu-api-booster",
     "BRANCH": "main",
     "HANJUTV_HEAL": "1",                    # 韩剧源被限流时自动重启容器

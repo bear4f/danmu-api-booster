@@ -31,7 +31,7 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js 
 3. 在 manifest 对应文件的 `variants` 里加一条：`"<新上游完整sha256>": {"file": "mango/<新sha12>.js", "upstream_version": "<版本号>"}`。
 4. `node --check patches/mango/<新sha12>.js`。
    补丁版文件的注释里必须有 `[…补丁]` 字样（如 `[并发补丁]`）：打补丁脚本靠它认出自己改过的文件，以后同一上游版本的补丁再改时能自动换成新版。
-5. 如果上游已经自己做了同样的优化（比如已改成工作池并发、已删掉网页标题请求），这个文件就不用再打补丁：manifest 里**不要**加新版本条目，在 PR 里说明"上游已内置"。旧条目保留。
+5. 如果上游已经自己做了同样的优化（比如已改成工作池并发、已删掉网页标题请求），这个文件就不用再打补丁：把新版 sha256 加进它的 `compatible`（`{"<sha256>": "<版本号>，上游已内置"}`），并在 PR 里说明。旧条目保留。**每个文件的新 sha 必须出现在 `variants` 或 `compatible` 里**，否则服务器会一直停在旧版不升级。
 
 ### 各补丁的意图
 
@@ -63,6 +63,13 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js 
 
 看上游 changelog / git log 是改名还是删除。改名：更新 `compat.json` 的 `env_keys`、`templates/recommended.env` 和用到它的脚本。删除：从清单里去掉，在 PR 里说明。
 
+## 四、锁定规则失效（"锁定规则不生效"）
+
+自动修复把匹配结果写进 `AUTO_MATCH_MAPPING_TABLE`，格式如 `现在就出发 S02E01 -> 现在就出发 第2季(2024)【综艺】 S02E01 @qq`。检查会把这样一条规则装进新镜像实测；不生效说明上游改了规则的解析或搜索过滤（2026-12 就改过：目标的季号必须和标题里的"第N季"一致）。
+
+1. 看上游 `danmu_api/apis/dandan-api.js` 里处理这张表的代码，弄清新版认什么写法。
+2. 改 `bin/danmu-autofix.py` 的 `seg_rules`（写规则）和 `rule_broken`（认出要重写的旧规则），新旧版本都要能用。
+
 ## 提 PR 前
 
 ```bash
@@ -70,4 +77,4 @@ python3 -m py_compile bin/*.py ci/*.py tools/*.py
 bash -n install.sh bin/danmu-booster
 ```
 
-PR 会自动跑兼容性检查（带 `--strict`：补丁语法错误或冒烟测试失败会让检查不通过）。PR 描述里写清楚：上游版本、每个文件是"套用旧 diff 成功 / 手工重写 / 上游已内置"、改了哪些脚本。合并后各服务器 6 小时内自动更新并打上新补丁。
+PR 会自动跑兼容性检查（带 `--strict`：补丁语法错误或冒烟测试失败会让检查不通过）。PR 描述里写清楚：上游版本、每个文件是"套用旧 diff 成功 / 手工重写 / 上游已内置"、改了哪些脚本。合并前各服务器停在旧版；合并后 6 小时内自动更新脚本，再升级镜像并打上新补丁（`bin/danmu-image.py`）。

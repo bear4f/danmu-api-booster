@@ -7,4 +7,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root flock -n /run/danmu-warm.lock python3 @HOME@/bin/danmu-warm.py >> /var/log/danmu-warm.log 2>&1
 */30 * * * * root flock -n /run/danmu-refresh.lock python3 @HOME@/bin/danmu-refresh.py >> /var/log/danmu-refresh.log 2>&1
 */10 * * * * root flock -n /run/danmu-selfcheck.lock python3 @HOME@/bin/danmu-selfcheck.py >> /var/log/danmu-selfcheck.log 2>&1
-@UPDATE_MIN@ */6 * * * root flock -n /run/danmu-booster-update.lock python3 @HOME@/bin/danmu-booster-update.py >> /var/log/danmu-booster-update.log 2>&1
+@UPDATE_MIN@ */6 * * * root flock -n /run/danmu-booster-update.lock sh -c 'python3 @HOME@/bin/danmu-booster-update.py; python3 @HOME@/bin/danmu-image.py' >> /var/log/danmu-booster-update.log 2>&1
