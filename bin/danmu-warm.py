@@ -97,6 +97,12 @@ def prefetch(tok, st):
     now = time.time()
     st["prefetched"] = {k: v for k, v in st["prefetched"].items() if now - v < 86400}
     st["expanded"] = {k: v for k, v in st.get("expanded", {}).items() if now - v < PREFETCH_TTL_MIN * 60}
+    # 抓失败的集（超时、限流）1 分钟、5 分钟后各重试一次；以前失败也记成"已预取"，要等 100 多分钟才会再试
+    retry = st.setdefault("prefetch_retry", {})
+    for k, (after, n) in sorted(retry.items(), key=lambda x: x[1][0]):
+        if after <= now:
+            del retry[k]
+            prefetch_one(tok, st, int(k), "retry", n)
     seen = []
     for _, path in recent_npm_paths(PREFETCH_LOOKBACK_MIN):
         m = re.search(r"/api/v2/comment/(\d+)", path)
@@ -120,13 +126,20 @@ def prefetch(tok, st):
             if done:
                 time.sleep(PREFETCH_GAP)
             done += 1
-            st["prefetched"][str(nxt)] = now
-            t = time.time()
-            try:
-                d = api(tok, f"/api/v2/comment/{nxt}?withRelated=true", timeout=180)
-                log(f"prefetched comment {nxt} (after {cid}): {d.get('count')} danmu in {time.time() - t:.1f}s")
-            except Exception as e:
-                log(f"prefetch {nxt} failed: {e}")
+            prefetch_one(tok, st, nxt, f"after {cid}")
+
+
+def prefetch_one(tok, st, cid, why, tries=0):
+    st["prefetched"][str(cid)] = time.time()
+    t = time.time()
+    try:
+        d = api(tok, f"/api/v2/comment/{cid}?withRelated=true", timeout=180)
+        log(f"prefetched comment {cid} ({why}): {d.get('count')} danmu in {time.time() - t:.1f}s")
+    except Exception as e:
+        log(f"prefetch {cid} failed: {e}")
+        st["prefetched"].pop(str(cid), None)  # 失败不算预取过
+        if tries < 2:
+            st["prefetch_retry"][str(cid)] = [time.time() + (60 if tries == 0 else 300), tries + 1]
 
 
 MATCH_LINE = re.compile(r"\[match\] Processing anime match for query: (.+)$")
@@ -210,7 +223,7 @@ def warm(tok, st):
             fresh[key] = time.time() - ttl + 60  # 一分钟后重试
             continue
         dur = time.time() - t
-        if dur > 1.0:
+        if dur > 0.3:  # 命中缓存约 0.02 秒；animeko 冷却后整轮重搜也可能不到 1 秒
             fresh[key] = time.time()
             log(f"re-searched {key} in {dur:.1f}s")
         else:

@@ -8,7 +8,7 @@
 
 ```bash
 git clone --depth 50 https://github.com/huangxd-/danmu_api /tmp/upstream
-sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js /tmp/upstream/danmu_api/utils/http-util.js
+sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base,animeko}.js /tmp/upstream/danmu_api/utils/http-util.js
 ```
 
 用 issue 里写的 sha256 核对：上游 main 上的文件 sha 要和 issue 里的一致。不一致说明 main 又变了，以 main 为准，提 PR 后兼容性检查会再核对镜像。
@@ -35,7 +35,7 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js 
 
 ### 各补丁的意图
 
-`sources/` 下的补丁都只改"怎么并发抓取"，不改抓取结果：返回的弹幕列表、顺序、日志里的错误提示要和原版一致。
+`sources/` 下的补丁（`animeko.js` 除外）都只改"怎么并发抓取"，不改抓取结果：返回的弹幕列表、顺序、日志里的错误提示要和原版一致。
 
 | 文件 | 原来的问题 | 补丁做法 |
 |---|---|---|
@@ -45,6 +45,7 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base}.js 
 | `mango.js` | 一次性同时发出全部分段请求（常见约 100 个），叠加其他抓取会超过出站代理连接上限，部分请求卡到超时 | 改成最多 32 个同时进行的工作池，结果顺序与原来一致 |
 | `base.js` | 1.22.4 起 `normalizeComments` 先用 dan-any 解析，1.7 万条弹幕要 4–5 秒，期间整个服务不响应 | 优先用各平台自带的 `formatComments`（1.22.3 的做法），出错才走 dan-any。代价：腾讯等平台的渐变色弹幕按单色显示 |
 | `utils/http-util.js` | 1.22.4 起，①请求公网地址时用自带的 undici dispatcher 固定 IP 直连，绕过 `NODE_USE_ENV_PROXY` / `HTTPS_PROXY`；②每个请求都单独查一次 DNS，几十个分段要排队几秒；③`httpGet` 收到响应头就取消超时，正文传到一半卡住会一直等（实测 120 秒，1.22.3 也有） | ①配了环境变量代理时不传这个 dispatcher，交给 Node 内置 fetch 走代理；没配代理时行为和原版一样；域名、解析地址的公网校验保留；②同一主机的解析结果缓存 60 秒，并发请求共用一次解析；③`httpGet` 收到响应头后继续给正文计时：有重试的请求 8 秒、没有重试的 30 秒 |
+| `animeko.js` | Bangumi 搜索依次试镜像域名、官方 API，每个等 5 秒；某个节点长期不通（如新加坡连不上部分镜像）时，每次搜索都白等它的超时，整次搜索要等最慢的源，实测固定多 10–15 秒 | 只改 `search()` 里的两处搜索 POST：经 `searchNodePost()` 发送，按节点（origin）记连续失败次数，连续 2 次失败后冷却 5 分钟，再失败依次加倍到 60 分钟封顶，冷却中直接抛错交给原有失败处理试下一个节点；成功即清零；空结果不算失败；超时仍是 5 秒。注意：这个补丁会改变行为（冷却期间该节点的结果拿不到），不是纯并发优化 |
 
 清单字段：`dir` 是文件在 `danmu_api/` 下的目录（默认 `sources`）；`compatible` 列出不需要补丁的上游版本。
 

@@ -459,16 +459,53 @@ def write_rules(rules, filt=None):
         f.writelines(lines)
 
 
+def target_failed(rules, since):
+    """验证期间服务端是否报过这些规则"目标找不到"。报了的话匹配结果是回退到原标题再搜一轮得来的：
+    结果可能碰巧对，但每次都要多搜一整轮（十几秒），而且目标搜索结果为空、不会进缓存，重复请求次次都慢。"""
+    try:
+        r = subprocess.run(bc.docker_logs_cmd(10, since=since), capture_output=True, text=True,
+                           errors="replace", timeout=90)
+    except Exception:
+        return False
+    txt = r.stdout + r.stderr
+    return any(f'Target failed for "{x}"' in txt for x in rules)
+
+
+def plain_target(rule):
+    """把规则目标里的季号字样去掉，只留"剧名(年份)【类型】 SnnEkk"：
+    "现在就出发 第四季(2026)【综艺】 S04E01" -> "现在就出发(2026)【综艺】 S04E01"。
+    各平台对"第四季/第4季"写法不一，目标标题带季号字样时经常一个源都搜不到；
+    去掉后按剧名搜（和回退时一样），由季号和年份挑条目。没有季号字样的返回 None。"""
+    left, sep, right = rule.partition("->")
+    m = re.match(r"^\s*(.+?)\s+(S\d+E\d+.*)$", right)
+    if not sep or not m:
+        return None
+    t = re.sub(r"\s*(第[零一二两三四五六七八九十\d]+季|Season\s*\d+)\s*", "", m.group(1), flags=re.I).strip()
+    return None if t == m.group(1).strip() or not t else f"{left.rstrip()} -> {t} {m.group(2)}"
+
+
 def try_rule(tok, q, rules, ok, dry, extra=(), filt=None):
     """写入规则 -> 重新匹配验证（q 和 extra 里的 (查询, 判定) 都要通过）-> 不通过就恢复原规则。
+    验证通过但服务端报"目标找不到"（结果是回退得来的）也算不通过，改用去掉季号字样的目标再试一次。
     filt：同时换上的集标题过滤正则。返回 (是否成功, 验证时 q 的匹配结果)。"""
     rules = [rules] if isinstance(rules, str) else list(rules)
+    good, last = _try_rule(tok, q, rules, ok, dry, extra, filt)
+    if good is None:  # 目标找不到
+        alt = [plain_target(r) or r for r in rules]
+        good, last = (False, last) if alt == rules else _try_rule(tok, q, alt, ok, dry, extra, filt)
+        if good:
+            print(f"{now_s()} 规则目标去掉季号字样: {alt[-1]}", flush=True)
+    return bool(good), last
+
+
+def _try_rule(tok, q, rules, ok, dry, extra=(), filt=None):
     before = read_rules()
     old_filt = env_get(FILTER_KEY[:-1]) if filt is not None else None
     key = rule_key(rules[0])
     after = [r for r in before if rule_key(r) != key] + rules
     if dry:
         return True, None
+    since = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     write_rules(after, filt)
     last, good = None, False
     try:  # 中途被杀（SIGTERM）也会走 finally 把规则恢复，不留没验证过的规则
@@ -483,6 +520,8 @@ def try_rule(tok, q, rules, ok, dry, extra=(), filt=None):
                     good = all(ok2(match(tok, q2)) for q2, ok2 in extra)
                 except Exception:
                     pass
+                if good and target_failed(rules, since):
+                    good = None
                 break
     finally:
         if not good:
@@ -1110,6 +1149,10 @@ def check_count(tok, q, m0, dry, state):
 
 def run_audit(tok, names, dry, state):
     """按 TMDB 季列表逐季检查第 1 集。"""
+    try:
+        read_events(360)  # 收集近 6 小时服务端报"目标找不到"的规则，这些规则即使结果对也要重写
+    except Exception:
+        pass
     for name in names:
         try:
             show = tmdb_show(state, name)

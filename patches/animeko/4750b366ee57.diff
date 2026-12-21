@@ -1,0 +1,66 @@
+--- a/danmu_api/sources/animeko.js
++++ b/danmu_api/sources/animeko.js
+@@ -18,6 +18,39 @@
+   subject: null
+ };
+ 
++// [搜索冷却补丁] 搜索节点（镜像域名、官方 API）请求失败后单独冷却，冷却期间直接跳过，
++// 不再让每次搜索都等满它的超时：原版 3 个节点依次各等 5 秒，一个节点长期不通时每次搜索都白等，
++// 而整次搜索要等最慢的源返回。连续失败 2 次才冷却（偶尔一次慢不算），之后每次失败冷却加倍：
++// 5、10、20、40、60 分钟封顶；冷却结束后的下一次搜索照常请求它，成功就清零。返回空结果不算失败。
++const SEARCH_NODE_COOLDOWN = new Map(); // 节点地址 -> { until, fails }
++const SEARCH_COOLDOWN_BASE_MS = 5 * 60 * 1000;
++const SEARCH_COOLDOWN_MAX_MS = 60 * 60 * 1000;
++const SEARCH_COOLDOWN_AFTER = 2;
++// 单个搜索节点的超时，和原版一样（新加坡实测镜像正常返回 p95 约 3.5 秒，再短会误判）
++const SEARCH_NODE_TIMEOUT_MS = 5000;
++
++// [搜索冷却补丁] 发一次搜索请求；节点冷却中就直接抛错，由原有的失败处理接着试下一个节点
++async function searchNodePost(url, body, headers) {
++  const node = new URL(url).origin;
++  const state = SEARCH_NODE_COOLDOWN.get(node);
++  if (state && Date.now() < state.until) {
++    throw new Error(`节点冷却中，还剩 ${Math.ceil((state.until - Date.now()) / 1000)} 秒`);
++  }
++  try {
++    const resp = await httpPost(url, body, { headers, timeout: SEARCH_NODE_TIMEOUT_MS });
++    SEARCH_NODE_COOLDOWN.delete(node);
++    return resp;
++  } catch (error) {
++    const fails = (state?.fails || 0) + 1;
++    const n = fails - SEARCH_COOLDOWN_AFTER;
++    const ms = n < 0 ? 0 : Math.min(SEARCH_COOLDOWN_BASE_MS * 2 ** n, SEARCH_COOLDOWN_MAX_MS);
++    SEARCH_NODE_COOLDOWN.set(node, { until: Date.now() + ms, fails });
++    if (SEARCH_NODE_COOLDOWN.size > 32) SEARCH_NODE_COOLDOWN.delete(SEARCH_NODE_COOLDOWN.keys().next().value);
++    if (ms) log("warn", `[animeko] 搜索节点 ${node} 连续失败 ${fails} 次，冷却 ${Math.round(ms / 60000)} 分钟`);
++    throw error;
++  }
++}
++
+ // Animeko 详情数据短效缓存 (用于跨阶段与跨搜索请求共享数据，避免短时间内重复网络请求)
+ const SUBJECT_CACHE = new Map();
+ const SUBJECT_CACHE_TTL = 3 * 60 * 1000; // 缓存有效期：3 分钟 (180000 毫秒)
+@@ -417,10 +450,7 @@
+           // 镜像节点：当前域名不可用时经发布页获取备用域名重试
+           if (ep.mirror) {
+             const mirrorResult = await requestMirror(async (base) => {
+-              const mirrorResp = await httpPost(`${base}${searchPath}`, JSON.stringify(payload), {
+-                headers: this.headers,
+-                timeout: 5000 // 限制搜索超时时间，确保多节点故障转移的流畅性
+-              });
++              const mirrorResp = await searchNodePost(`${base}${searchPath}`, JSON.stringify(payload), this.headers); // [搜索冷却补丁]
+               return (mirrorResp && mirrorResp.data) ? mirrorResp : null;
+             });
+ 
+@@ -433,10 +463,7 @@
+           }
+ 
+           try {
+-            resp = await httpPost(ep.url, JSON.stringify(payload), {
+-              headers: this.headers,
+-              timeout: 5000 // 限制搜索超时时间，确保多节点故障转移的流畅性
+-            });
++            resp = await searchNodePost(ep.url, JSON.stringify(payload), this.headers); // [搜索冷却补丁]
+ 
+             if (resp && resp.data) {
+               log("info", `[animeko] 搜索节点 [${ep.id}] 请求成功 (offset: ${offset})`);

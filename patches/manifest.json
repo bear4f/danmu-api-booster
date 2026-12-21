@@ -79,6 +79,16 @@
           "upstream_version": "1.22.4"
         }
       }
+    },
+    "animeko.js": {
+      "label": "动漫搜索",
+      "impact": "Bangumi 搜索节点不通时，每次搜索都要多等约 15 秒",
+      "variants": {
+        "4750b366ee57c7e336ab781c8ee21f23db75ae8b1af898f15a5f48a3c029866a": {
+          "file": "animeko/4750b366ee57.js",
+          "upstream_version": "1.22.4"
+        }
+      }
     }
   }
 }
