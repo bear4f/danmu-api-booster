@@ -16,12 +16,16 @@
    对不上（平台中途插了特别篇），连同原条目一起按日期重新对齐。
 4. 你手动改选：自动匹配后 15 分钟内你在同一设备搜索同名剧并改看别的条目，就按你的选择写规则，
    这类季以后不会被自动改动。
+5. 预检：播放一部剧后，等播放器空闲几分钟，再核对这一季最新一集和前后两季的第 1 集、最新一集，
+   错了就修（没播过的季也能提前改好，第一次打开就是对的）。每部剧每季 3 天最多一次。
+6. 弹幕数兜底：每季第一次播放时，比较其他平台同一集的弹幕数；选中的源不到最多那个的 1/5
+   （且相差 2000 条以上）就改用弹幕最多的平台并推送。booster.conf 的 COUNT_CHECK_SKIP 里的剧不比较。
 
 每次写规则都会用原文件名和另外几集重新匹配验证：结果对了才保留，不对立即撤回。
 只管手机端这类走 POST match 的播放器；Hills 电脑版按剧名搜索自己挑结果，服务器规则管不到。
 另外：韩剧源 hanjutv 搜韩剧持续失败（被限流）时自动重启容器换身份（每 6 小时最多一次）。
 
-报告：<DANMU_DIR>/autofix-report.log（📌 锁定、✅ 修正、⚠️ 可疑、🔁 重启 都写在这里）
+报告：<DANMU_DIR>/autofix-report.log（📌 锁定、✅ 修正、🔀 换源、⚠️ 可疑、🔁 重启 都写在这里）
 修改前的 .env 备份：<DANMU_DIR>/config/.env.bak-autofix-<时间戳>（保留最近 10 份）
 手动试运行（只分析不修改）：danmu-booster autofix --dry-run [--minutes 600]
 """
@@ -938,6 +942,172 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
     return "unfixed"
 
 
+# ---------- 预检：没播过的相邻季先核对好 ----------
+
+def queue_precheck(state, title, s, e):
+    """播放了 title 第 s 季：排进预检队列（同一季 3 天内只排一次）。"""
+    k = f"pre|{core(title)}|{s}"
+    if bc.C["PRECHECK"] != "1" or k in state["handled"]:
+        return
+    state.setdefault("precheck", {}).setdefault(k, [title, s, e, time.time(), 0])
+
+
+def precheck_plan(state, title, s, e):
+    """要核对的 [(季, 集)]：这一季最新一集（刚播的那集已经核对过），前后两季的第 1 集和最新一集。"""
+    show = tmdb_show(state, title)
+    have = {x[0] for x in show["seasons"]} if show else set()
+    plan = []
+    for ss in (s, s - 1, s + 1):
+        if ss < 1 or ss not in have:
+            continue
+        exp = tmdb_season(state, title, ss)
+        if exp is None:
+            raise RuntimeError(f"TMDB 第{ss}季查询失败")
+        ns = aired(exp) if exp else []
+        if not ns:
+            continue
+        for n in dict.fromkeys([ns[-1]] if ss == s else [ns[0], ns[-1]]):
+            if (ss, n) != (s, e):
+                plan.append((ss, n))
+    return plan
+
+
+def run_precheck(tok, dry, state):
+    """播放器空闲（3 分钟没请求）时，每轮处理队列里最早的 1 部。"""
+    queue = state.get("precheck") or {}
+    for k in [k for k, v in queue.items() if time.time() - v[3] > 3 * 86400 or v[4] >= 3]:
+        queue.pop(k)
+    if not queue or player_active(3):
+        return
+    k = min(queue, key=lambda x: queue[x][3])
+    title, s, e = queue[k][:3]
+    try:
+        plan = precheck_plan(state, title, s, e)
+    except Exception as ex:
+        queue[k][4] += 1  # TMDB 暂时查不到，下轮再试，最多 3 次
+        print(f"{now_s()} 预检 {title} 第{s}季：{ex}", flush=True)
+        return
+    queue.pop(k)
+    state["handled"][k] = time.time()
+    for ss, n in plan:
+        q = f"{title} S{ss:02d}E{n:02d}"
+        try:
+            m = match(tok, q)
+            if not m:
+                print(f"{now_s()} 预检 {q}：没有匹配结果", flush=True)
+                continue
+            r = handle_auto(tok, q, {"animeTitle": m.get("animeTitle"), "episodeTitle": m.get("episodeTitle"),
+                                     "animeId": m.get("animeId")}, dry, state, audit=True)
+            print(f"{now_s()} 预检 {r} {q} -> {desc(m)}", flush=True)
+        except Exception as ex:
+            print(f"{now_s()} 预检 {q} 出错：{ex}", flush=True)
+
+
+# ---------- 弹幕数兜底：选中的源弹幕太少就换平台 ----------
+
+def plat_of(ep_title):
+    m = re.match(r"^【([^】]+)】", ep_title or "")
+    return m.group(1) if m else None
+
+
+def comment_count(tok, cid):
+    r = api(tok, f"/api/v2/comment/{cid}?format=json", timeout=90)
+    return int(r.get("count") or len(r.get("comments") or []))
+
+
+def find_ep(eps, n, want):
+    """第 n 集在分集列表里的位置（从 1 起，规则就按这个数）：综艺按"第N期上/下"，剧集按"第N集"。"""
+    for k, x in enumerate(eps, 1):
+        t = x.get("episodeTitle")
+        if same_part(part_key(t), want) if want else ep_number(t) == n:
+            return k
+    return None
+
+
+def count_skipped(title, s, state):
+    skip = {core(x) for x in re.split(r"[,，;；]", bc.C["COUNT_CHECK_SKIP"]) if x.strip()}
+    mapped = {core(x.split("->")[0]) for x in env_get("TITLE_PLATFORM_MAP").split(";") if "->" in x}
+    return core(title) in skip | mapped or [core(title), s] in state.get("user_keys", [])
+
+
+def check_count(tok, q, m0, dry, state):
+    """每季第一次播放（核对无误后）：比较其他平台同一集的弹幕数，选中的不到最多那个的 1/5
+    且相差 2000 条以上，就把这一季改到弹幕最多的平台（写规则并验证）。"""
+    title, s, e = parse_query(q)
+    hk = f"cnt|{core(title)}|{s}"
+    cur_pl = plat_of(m0.get("episodeTitle"))
+    if bc.C["COUNT_CHECK"] != "1" or hk in state["handled"] or not m0.get("cid") or \
+            not cur_pl or "&" in cur_pl or count_skipped(title, s, state):
+        return
+    exp = tmdb_season(state, title, s, need_ep=e)
+    if not exp or str(e) not in exp["eps"]:
+        return
+    state["handled"][hk] = time.time()
+    want = part_key(exp["names"].get(str(e)))
+    others = {}
+    for c in api(tok, "/api/v2/search/anime?keyword=" + urllib.parse.quote(title)).get("animes", []):
+        at = c.get("animeTitle", "")
+        if year_of(at) != exp["year"] or BAD_WORDS.search(at) or core(at) != core(title):
+            continue
+        try:
+            eps = api(tok, f"/api/v2/bangumi/{c['animeId']}")["bangumi"]["episodes"]
+        except Exception:
+            continue
+        k = find_ep(eps, e, want)
+        pl = plat_of(eps[k - 1].get("episodeTitle")) if k else None
+        if pl and "&" not in pl and pl != cur_pl and pl not in others:
+            others[pl] = (c, eps, k)
+        if len(others) >= 4:
+            break
+    if not others:
+        return
+    try:
+        cur_n = comment_count(tok, m0["cid"])
+    except Exception as ex:
+        print(f"{now_s()} 弹幕数 {q}：取当前弹幕失败 {ex}", flush=True)
+        return
+    counts = {}
+    for pl, (c, eps, k) in others.items():
+        try:
+            counts[pl] = comment_count(tok, eps[k - 1]["episodeId"])
+        except Exception as ex:
+            print(f"{now_s()} 弹幕数 {q}：{pl} 取弹幕失败 {ex}", flush=True)
+    print(f"{now_s()} 弹幕数 {q}：当前 {cur_pl} {cur_n}；" + "、".join(f"{p} {n}" for p, n in counts.items()), flush=True)
+    if not counts:
+        return
+    pl = max(counts, key=counts.get)
+    best = counts[pl]
+    if best < 5 * max(cur_n, 1) or best - cur_n < 2000:
+        return
+    c, eps, _ = others[pl]
+    tgt = re.sub(r"\s*from\s+\S+\s*$", "", c["animeTitle"]).strip()
+    msg = f"{q} 用的 {cur_pl} 只有 {cur_n} 条弹幕，{pl} 有 {best} 条"
+    ns = aired(exp)
+    kmap = {}
+    for n in ns:
+        kk = find_ep(eps, n, part_key(exp["names"].get(str(n))) if want else None)
+        if kk:
+            kmap[n] = kk
+    runs = to_runs(sorted(kmap.items()))
+    if e not in kmap or len(kmap) < 0.8 * len(ns) or len(runs) > 25:
+        report(f"⚠️ {msg}，但 {pl} 这一季分集不全/对不齐，未换源", dry)
+        return
+    rules = seg_rules(title, s, tgt, runs, f" @{pl}")
+    def ok_for(n):
+        x = eps[kmap[n] - 1]
+        return lambda m: bool(m) and (m.get("episodeId") == x.get("episodeId") or (
+            plat_of(m.get("episodeTitle")) == pl and norm_ep(m.get("episodeTitle")) == norm_ep(x.get("episodeTitle"))))
+    have = sorted(kmap)
+    extra = [(f"{title} S{s:02d}E{n:02d}", ok_for(n)) for n in dict.fromkeys([have[0], have[-1]]) if n != e]
+    good, _ = try_rule(tok, q, rules, ok_for(e), dry, extra)
+    if not good:
+        report(f"⚠️ {msg}，换源规则验证不通过，已撤回", dry)
+        return
+    report(f"🔀 已换源：{msg}，这一季改用 {pl}（「{tgt}」），规则：{'; '.join(rules)}", dry)
+    if not dry:
+        bc.push("弹幕服务 · 已换源", f"{title} 第{s}季：{msg}，这一季已改用 {pl}。")
+
+
 def run_audit(tok, names, dry, state):
     """按 TMDB 季列表逐季检查第 1 集。"""
     for name in names:
@@ -1102,8 +1272,15 @@ def main():
         if not old_done and ("a|" + eid) not in state["done"]:
             state["done"]["a|" + eid] = now
             a0, i0, l0 = idx[auto["cid"]]
-            handle_auto(tok, ev["q"], {"animeTitle": a0.get("animeTitle"), "episodeTitle": l0.get("title"),
-                                       "animeId": a0.get("animeId"), "k": i0 + 1}, dry, state)
+            m0 = {"animeTitle": a0.get("animeTitle"), "episodeTitle": l0.get("title"),
+                  "animeId": a0.get("animeId"), "k": i0 + 1, "cid": auto["cid"]}
+            r = handle_auto(tok, ev["q"], dict(m0), dry, state)
+            queue_precheck(state, title, s, e)
+            if r == "ok":
+                try:
+                    check_count(tok, ev["q"], m0, dry, state)
+                except Exception as ex:
+                    print(f"{now_s()} 弹幕数比较出错：{ex}", flush=True)
 
         # 第二步（15 分钟后）：看你有没有手动改选别的条目，有就按你的选择改规则（优先级最高）
         if ev["t"] > now - CORRECTION_WINDOW - 30 or old_done or ("c|" + eid) in state["done"]:
@@ -1135,6 +1312,10 @@ def main():
         if chosen:
             handle_correction(tok, ev, auto, chosen, idx, dry, state)
 
+    try:
+        run_precheck(tok, dry, state)
+    except Exception as ex:
+        print(f"{now_s()} 预检出错：{ex}", flush=True)
     save_state(state, dry)
     print(f"{now_s()} checked {len(events)} requests ({hills_pc} Hills PC title searches, not fixable server-side)", flush=True)
 

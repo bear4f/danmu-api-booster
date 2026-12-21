@@ -32,6 +32,9 @@ DEFAULTS = {
     "REPO": "bear4f/danmu-api-booster",
     "BRANCH": "main",
     "HANJUTV_HEAL": "1",                    # 韩剧源被限流时自动重启容器
+    "PRECHECK": "1",                        # 播放一部剧后，空闲时先核对这一季最新一集和前后两季
+    "COUNT_CHECK": "1",                     # 每季首播比较各平台弹幕数，选中的不到最多的 1/5 就换平台
+    "COUNT_CHECK_SKIP": "",                 # 不比较弹幕数的剧名（你指定了平台的剧），逗号分隔
     "NAME": "",                             # 服务器名字，多台时加在推送标题前，如 新加坡
 }
 
