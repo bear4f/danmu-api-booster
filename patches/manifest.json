@@ -64,6 +64,14 @@
         "028efeb2951f872360fa7f15e3609a1964dc6b889f381ad0d29cb900a9a099aa": {
           "file": "http-util/028efeb2951f.js",
           "upstream_version": "1.22.4"
+        },
+        "83c30295903b80672a1a4b36d4fbadc2af635d225609ad3b4b8f509fb9ac577b": {
+          "file": "http-util/83c30295903b.js",
+          "upstream_version": "1.22.5"
+        },
+        "1764bc3d8ca22b6c469d442a0fd24288045f28758e6ff48f5250c4c6a0964805": {
+          "file": "http-util/1764bc3d8ca2.js",
+          "upstream_version": "1.22.5"
         }
       }
     },
@@ -77,6 +85,10 @@
         "85cbc347b7d240443c3803b07888f93998a975c3c8ad8f427cc58281b2226d41": {
           "file": "base/85cbc347b7d2.js",
           "upstream_version": "1.22.4"
+        },
+        "b662fe4272dd69ec706933003b233a859260c29ce95d87a892872194e473c5aa": {
+          "file": "base/b662fe4272dd.js",
+          "upstream_version": "1.22.5"
         }
       }
     },
