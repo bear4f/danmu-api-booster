@@ -788,7 +788,11 @@ export default class TencentSource extends BaseSource {
     const __worker = async () => {
       while (__next < segmentList.length) {
         const __i = __next++;
-        try { __results[__i] = { status: "fulfilled", value: await this.getEpisodeSegmentDanmu(segmentList[__i]) }; }
+        try {
+          const __items = await this.getEpisodeSegmentDanmu(segmentList[__i]);
+          // [内存补丁] 每条弹幕只留解析要用的字段；原始数据每条二十多个字段，十几万条时能把 Node 内存撑爆
+          __results[__i] = { status: "fulfilled", value: __items.map(({ time_offset, content, content_style, up_count }) => ({ time_offset, content, content_style, up_count })) };
+        }
         catch (e) { __results[__i] = { status: "rejected", reason: e }; }
       }
     };

@@ -121,6 +121,29 @@
           "upstream_version": "1.23.0"
         }
       }
+    },
+    "cache-util.js": {
+      "label": "弹幕缓存",
+      "dir": "utils",
+      "impact": "看过的弹幕会在内存里越积越多，可能把服务撑到重启",
+      "compatible": {
+        "206cc75883d4d7a3bdd19c53f58a584c7309bc1ed573bcef6b4e109e29e4f792": "1.22.4",
+        "afd6aa819f3224eec62c1c8533ec47ade27aab1d1625c7dbd03f32241ae52e2b": "1.22.3"
+      },
+      "variants": {
+        "7304dfb6d9405742a633c8f9351ce3e44a7424526a887e41cec5648d360b149d": {
+          "file": "cache-util/7304dfb6d940.js",
+          "upstream_version": "1.23.0"
+        },
+        "9fd191adcdc246c9d49a85bfb94a20d9408dc0731473fb4dda7a44bd8c34b09a": {
+          "file": "cache-util/9fd191adcdc2.js",
+          "upstream_version": "1.22.5"
+        },
+        "dd40bf5449563022a6590b33bc76782dc0eda4cdd72349803d176c3e34a74eef": {
+          "file": "cache-util/dd40bf544956.js",
+          "upstream_version": "1.22.5"
+        }
+      }
     }
   }
 }

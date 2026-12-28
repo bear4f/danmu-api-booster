@@ -26,7 +26,7 @@
  
      // 普通弹幕流程只需要分片列表，不请求仅用于时长展示的 getinfo
      const segmentResult = await this.getEpisodeDanmuSegments(id, false);
-@@ -799,22 +782,27 @@
+@@ -799,21 +782,30 @@
      const concurrency = Math.max(1, Number(globals.tencentConcurrency) || 100);
      let contents = [];
      let fulfilledCount = 0;
@@ -51,9 +51,13 @@
 +    const __worker = async () => {
 +      while (__next < segmentList.length) {
 +        const __i = __next++;
-+        try { __results[__i] = { status: "fulfilled", value: await this.getEpisodeSegmentDanmu(segmentList[__i]) }; }
++        try {
++          const __items = await this.getEpisodeSegmentDanmu(segmentList[__i]);
++          // [内存补丁] 每条弹幕只留解析要用的字段；原始数据每条二十多个字段，十几万条时能把 Node 内存撑爆
++          __results[__i] = { status: "fulfilled", value: __items.map(({ time_offset, content, content_style, up_count }) => ({ time_offset, content, content_style, up_count })) };
++        }
 +        catch (e) { __results[__i] = { status: "rejected", reason: e }; }
-       }
++      }
 +    };
 +    await Promise.all(Array.from({ length: Math.min(concurrency, segmentList.length) }, __worker));
 +    for (let segmentIndex0 = 0; segmentIndex0 < segmentList.length; segmentIndex0++) {
@@ -65,7 +69,6 @@
 +        contents.push(...result.value);
 +      } else {
 +        log("warn", `[tencent] 第 ${segmentIndex} 个分片请求失败: ${result.reason?.message || result.reason}（${segment.segment_start}-${segment.segment_end}s）`);
-+      }
+       }
      }
      log("info", `[tencent] 分段下载完成: ${fulfilledCount}/${segmentList.length}` + (fulfilledCount < segmentList.length ? `，失败 ${segmentList.length - fulfilledCount} 段` : ""));
- 

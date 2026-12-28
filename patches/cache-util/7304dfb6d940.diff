@@ -1,0 +1,25 @@
+--- a/danmu_api/utils/cache-util.js
++++ b/danmu_api/utils/cache-util.js
+@@ -452,6 +452,8 @@
+ const MAX_STALE_COMMENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+ const MIN_STALE_COMMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+ const MAX_STALE_COMMENT_ENTRIES = 200;
++// [内存补丁] 过期弹幕兜底池按总条数封顶：原版只限 200 集，且至少留 24 小时，热门剧一集几万条，能把 Node 内存撑爆
++const MAX_STALE_COMMENT_TOTAL = 200_000;
+ const staleCommentFallbackMap = new Map();
+ 
+ export function getCommentStaleRetentionMs() {
+@@ -477,6 +479,13 @@
+     if (staleCommentFallbackMap.size > MAX_STALE_COMMENT_ENTRIES) {
+         const oldestKey = staleCommentFallbackMap.keys().next().value;
+         staleCommentFallbackMap.delete(oldestKey);
++    }
++    let staleTotal = 0;
++    for (const item of staleCommentFallbackMap.values()) staleTotal += item.comments.length;
++    for (const [key, item] of staleCommentFallbackMap) {
++        if (staleTotal <= MAX_STALE_COMMENT_TOTAL) break;
++        staleCommentFallbackMap.delete(key);
++        staleTotal -= item.comments.length;
+     }
+ }
+ 

@@ -8,7 +8,7 @@
 
 ```bash
 git clone --depth 50 https://github.com/huangxd-/danmu_api /tmp/upstream
-sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base,animeko}.js /tmp/upstream/danmu_api/utils/http-util.js
+sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base,animeko}.js /tmp/upstream/danmu_api/utils/{http-util,cache-util}.js
 ```
 
 用 issue 里写的 sha256 核对：上游 main 上的文件 sha 要和 issue 里的一致。不一致说明 main 又变了，以 main 为准，提 PR 后兼容性检查会再核对镜像。
@@ -42,11 +42,12 @@ sha256sum /tmp/upstream/danmu_api/sources/{hanjutv,tencent,iqiyi,mango,base,anim
 | 文件 | 原来的问题 | 补丁做法 |
 |---|---|---|
 | `hanjutv.js` | 弹幕接口按 `fromAxis/toAxis` 时间窗翻页，一集 50+ 页串行翻，约 15 秒 | 把整集按 10 分钟切成段（最多 24 段），4 个并发工作者各自按原逻辑翻页；某段返回 `nextAxis >= MAX_AXIS` 或整段 10 分钟没有弹幕时记为片尾，后面的段不再抓；单页超时从 10 秒降到 4 秒、重试 2 次；最后按时间顺序拼回并按 `did` 去重；全部失败时抛出第一个错误 |
-| `tencent.js` | ①抓弹幕前先请求一次视频网页，只为在日志里打印标题（每集白等 0.5–1.6 秒）；②分段按批次并发，每批要等最慢的那段 | ①删掉网页请求和标题日志；②改成工作池：`concurrency`（读 `TENCENT_CONCURRENCY`）个工作者，谁空了谁接下一段，结果按原分段顺序放回，失败的段照原样记 warn 日志 |
+| `tencent.js` | ①抓弹幕前先请求一次视频网页，只为在日志里打印标题（每集白等 0.5–1.6 秒）；②分段按批次并发，每批要等最慢的那段 | ①删掉网页请求和标题日志；②改成工作池：`concurrency`（读 `TENCENT_CONCURRENCY`）个工作者，谁空了谁接下一段，结果按原分段顺序放回，失败的段照原样记 warn 日志；③1.23.0 起处理弹幕更吃内存，17 万条的电影要约 340 MB 堆（1.22.4 约 250 MB），小内存机器会崩：每段到手后只留 `formatComments` 用到的 `time_offset` / `content` / `content_style` / `up_count` 四个字段，降回约 250 MB。上游 `formatComments` 若用到新字段，这里要一起加上 |
 | `iqiyi.js` | 同腾讯 ①② | 同腾讯，并发数读 `IQIYI_CONCURRENCY`；③1.22.4 起每段都过一遍 dan-any（WASM），补丁去掉这步，直接用原有的 `_parseIqiyiXmlDanmu` / `_parseIqiyiProtoDanmu`（1.23.0 起这步在 `parseIqiyiPayload` 里）；④1.23.0 改用 `decompressDanAnyBytes` 解压，会把碰巧以 `1f 8b` 开头的 brotli 分段当成 gzip、丢掉整段，补丁对 `.br` 分段传 `codecHint: 'BROTLI'` |
 | `mango.js` | 一次性同时发出全部分段请求（常见约 100 个），叠加其他抓取会超过出站代理连接上限，部分请求卡到超时 | 改成最多 32 个同时进行的工作池，结果顺序与原来一致 |
 | `base.js` | 1.22.4 起 `normalizeComments` 先用 dan-any 解析，1.7 万条弹幕要 4–5 秒，期间整个服务不响应 | 优先用各平台自带的 `formatComments`（1.22.3 的做法），出错才走 dan-any。代价：腾讯等平台的渐变色弹幕按单色显示 |
 | `utils/http-util.js` | 1.22.4 起，①请求公网地址时用自带的 undici dispatcher 固定 IP 直连，绕过 `NODE_USE_ENV_PROXY` / `HTTPS_PROXY`；②每个请求都单独查一次 DNS，几十个分段要排队几秒；③`httpGet` 收到响应头就取消超时，正文传到一半卡住会一直等（实测 120 秒，1.22.3 也有） | ①配了环境变量代理时不传这个 dispatcher，交给 Node 内置 fetch 走代理；没配代理时行为和原版一样；域名、解析地址的公网校验保留；②同一主机的解析结果缓存 60 秒，并发请求共用一次解析；③`httpGet` 收到响应头后继续给正文计时：有重试的请求 8 秒、没有重试的 30 秒。1.22.5 起上游自带环境变量代理支持，补丁只剩 ②③ |
+| `utils/cache-util.js` | 1.22.5 起过期弹幕移进"兜底池"，至少留 24 小时、最多 200 集，不看条数；热门剧一集几万条，内存会越积越多直到服务崩溃重启 | 兜底池另加总条数上限 20 万条，超出就从最早的删起；正常缓存不变。1.22.4 及更早没有兜底池，不用补丁 |
 | `animeko.js` | Bangumi 搜索依次试镜像域名、官方 API，每个等 5 秒；某个节点长期不通（如新加坡连不上部分镜像）时，每次搜索都白等它的超时，整次搜索要等最慢的源，实测固定多 10–15 秒 | 只改 `search()` 里的两处搜索 POST：经 `searchNodePost()` 发送，按节点（origin）记连续失败次数，连续 2 次失败后冷却 5 分钟，再失败依次加倍到 60 分钟封顶，冷却中直接抛错交给原有失败处理试下一个节点；成功即清零；空结果不算失败；超时仍是 5 秒。注意：这个补丁会改变行为（冷却期间该节点的结果拿不到），不是纯并发优化 |
 
 清单字段：`dir` 是文件在 `danmu_api/` 下的目录（默认 `sources`）；`compatible` 列出不需要补丁的上游版本。
