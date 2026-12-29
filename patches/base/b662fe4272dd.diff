@@ -1,0 +1,17 @@
+--- a/danmu_api/sources/base.js
++++ b/danmu_api/sources/base.js
+@@ -56,6 +56,14 @@
+   }
+ 
+   async _normalizeCommentsWithMeta(raw, sourceName = '') {
++    // [解析补丁] 优先用内置 formatComments（1.22.3 及以前的做法）：dan-any 处理 1.7 万条要 4–5 秒且会卡住整个服务；内置解析出错才走 dan-any
++    if (this.formatComments !== BaseSource.prototype.formatComments) {
++      try {
++        return { formatted: this.formatComments(raw), usedDanAny: false };
++      } catch (error) {
++        log('warn', `[system] ${sourceName || this.constructor.name} 内置解析失败，改用 dan-any: ${error?.message || error}`);
++      }
++    }
+     if (
+       typeof this.buildDanAnyPayload === 'function'
+       && Array.isArray(raw)

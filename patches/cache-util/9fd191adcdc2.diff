@@ -1,0 +1,46 @@
+--- a/danmu_api/utils/cache-util.js
++++ b/danmu_api/utils/cache-util.js
+@@ -452,6 +452,27 @@
+ const MAX_STALE_COMMENT_ENTRIES = 200;
+ const staleCommentFallbackMap = new Map();
+ 
++// [内存补丁] 弹幕缓存按总条数封顶。原版只限集数（正常缓存 500 集、过期兜底池 200 集且至少留 24 小时），
++// 热门剧一集几万条，连看几部就能把 Node 内存撑爆、服务崩溃重启。超出时先删兜底池里最早的，再删正常缓存里最早的；
++// 刚写入的那一集（keepUrl）总是保留，被删的下次播放重新抓
++const MAX_CACHED_COMMENT_TOTAL = 200_000;
++function trimCommentCacheTotal(keepUrl) {
++    const sizeOf = entry => (entry?.comments?.length || 0) * (1 + (entry?.formatted instanceof Map ? entry.formatted.size : 0));
++    let total = 0;
++    for (const pool of [staleCommentFallbackMap, globals.commentCache]) {
++        for (const entry of pool.values()) total += sizeOf(entry);
++    }
++    for (const pool of [staleCommentFallbackMap, globals.commentCache]) {
++        for (const [key, entry] of pool) {
++            if (total <= MAX_CACHED_COMMENT_TOTAL) return;
++            if (key === keepUrl) continue;
++            pool.delete(key);
++            total -= sizeOf(entry);
++            log("info", `[cache] 弹幕缓存总条数超过上限，已移除最早条目: ${key}`);
++        }
++    }
++}
++
+ export function getCommentStaleRetentionMs() {
+     const ttlMs = Math.max(0, Number(globals.commentCacheMinutes) || 0) * 60_000;
+     if (ttlMs <= 0) return 0;
+@@ -583,6 +604,7 @@
+         log("info", `[cache] commentCache TTL清理后仍达上限，已移除最早条目: ${oldestKey}`);
+     }
+ 
++    trimCommentCacheTotal(videoUrl);
+     log("info", `[cache] Cached comments for "${videoUrl}" (${comments.length} comments, tier=${tier})`);
+     return generation;
+ }
+@@ -609,6 +631,7 @@
+         generation: nextGeneration,
+         formatted: new Map(),
+     });
++    trimCommentCacheTotal(videoUrl);
+     log("info", `[cache] Upgraded comment cache for "${videoUrl}" from ${existing.tier || 'lite'} to full (${comments.length} comments)`);
+     return nextGeneration;
+ }

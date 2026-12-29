@@ -24,6 +24,10 @@
         "d4960010c0df9003f403541576c3e9a054a398362edf98977ddc67045a7830d6": {
           "file": "tencent/d4960010c0df.js",
           "upstream_version": "1.22.4"
+        },
+        "374432f083be30d28af50556e98c7d51875b44e8503ecdf8a87123324e452bf4": {
+          "file": "tencent/374432f083be.js",
+          "upstream_version": "1.23.0"
         }
       }
     },
@@ -37,6 +41,10 @@
         "b4a0478f8d325cddf44b4136fb965eab97c6f0d48d6440d3d898ed5282a72b26": {
           "file": "iqiyi/b4a0478f8d32.js",
           "upstream_version": "1.22.4"
+        },
+        "9c51c94946208bc03d6100ada20e19f663084804e70927699f9ff9333e690b07": {
+          "file": "iqiyi/9c51c9494620.js",
+          "upstream_version": "1.23.0"
         }
       }
     },
@@ -50,6 +58,10 @@
         "8f4b29bf57da707a5573bfaf8692a993cf615fac5f1e3ab07a54bbc1e917f760": {
           "file": "mango/8f4b29bf57da.js",
           "upstream_version": "1.22.4"
+        },
+        "bc14e83dc35cf6fa3040f2031fb56b3724cffcecd52aebc89c1668a5be6f6d90": {
+          "file": "mango/bc14e83dc35c.js",
+          "upstream_version": "1.23.0"
         }
       }
     },
@@ -64,6 +76,18 @@
         "028efeb2951f872360fa7f15e3609a1964dc6b889f381ad0d29cb900a9a099aa": {
           "file": "http-util/028efeb2951f.js",
           "upstream_version": "1.22.4"
+        },
+        "83c30295903b80672a1a4b36d4fbadc2af635d225609ad3b4b8f509fb9ac577b": {
+          "file": "http-util/83c30295903b.js",
+          "upstream_version": "1.22.5"
+        },
+        "1764bc3d8ca22b6c469d442a0fd24288045f28758e6ff48f5250c4c6a0964805": {
+          "file": "http-util/1764bc3d8ca2.js",
+          "upstream_version": "1.22.5"
+        },
+        "610d314cb9dae94ead312519e3fe081a5474c2d699a57516b415af1fda09366b": {
+          "file": "http-util/610d314cb9da.js",
+          "upstream_version": "1.23.0"
         }
       }
     },
@@ -77,6 +101,10 @@
         "85cbc347b7d240443c3803b07888f93998a975c3c8ad8f427cc58281b2226d41": {
           "file": "base/85cbc347b7d2.js",
           "upstream_version": "1.22.4"
+        },
+        "b662fe4272dd69ec706933003b233a859260c29ce95d87a892872194e473c5aa": {
+          "file": "base/b662fe4272dd.js",
+          "upstream_version": "1.22.5"
         }
       }
     },
@@ -86,6 +114,57 @@
       "variants": {
         "4750b366ee57c7e336ab781c8ee21f23db75ae8b1af898f15a5f48a3c029866a": {
           "file": "animeko/4750b366ee57.js",
+          "upstream_version": "1.22.4"
+        },
+        "112cd22d2c875dd69e0437c56316fc99f7fc691fb6b59a92710fd6df162cde9f": {
+          "file": "animeko/112cd22d2c87.js",
+          "upstream_version": "1.23.0"
+        }
+      }
+    },
+    "cache-util.js": {
+      "label": "弹幕缓存",
+      "dir": "utils",
+      "impact": "看过的弹幕会在内存里越积越多，可能把服务撑到重启",
+      "compatible": {
+        "206cc75883d4d7a3bdd19c53f58a584c7309bc1ed573bcef6b4e109e29e4f792": "1.22.4",
+        "afd6aa819f3224eec62c1c8533ec47ade27aab1d1625c7dbd03f32241ae52e2b": "1.22.3"
+      },
+      "variants": {
+        "7304dfb6d9405742a633c8f9351ce3e44a7424526a887e41cec5648d360b149d": {
+          "file": "cache-util/7304dfb6d940.js",
+          "upstream_version": "1.23.0"
+        },
+        "9fd191adcdc246c9d49a85bfb94a20d9408dc0731473fb4dda7a44bd8c34b09a": {
+          "file": "cache-util/9fd191adcdc2.js",
+          "upstream_version": "1.22.5"
+        },
+        "dd40bf5449563022a6590b33bc76782dc0eda4cdd72349803d176c3e34a74eef": {
+          "file": "cache-util/dd40bf544956.js",
+          "upstream_version": "1.22.5"
+        }
+      }
+    },
+    "dandan-api.js": {
+      "label": "选源",
+      "dir": "apis",
+      "impact": "容易选到弹幕很少的平台（PLATFORM_ORDER 只有第一个平台起作用，搜索列表按来源排）",
+      "compatible": {},
+      "variants": {
+        "a97dfb89d9bbdc46c7c06dee78b09ed51b09dd4bec9513604114b62856ece22a": {
+          "file": "dandan-api/a97dfb89d9bb.js",
+          "upstream_version": "1.23.0"
+        },
+        "5f86c219c0fd65dbc1b64c925a16816d1e9c8d96d34241f34a96f82d3ac07326": {
+          "file": "dandan-api/5f86c219c0fd.js",
+          "upstream_version": "1.22.5"
+        },
+        "d6b032006ed0b6f2c1bc9189411062882eb8dbbb2dc963c6c6aa70c628d780b9": {
+          "file": "dandan-api/d6b032006ed0.js",
+          "upstream_version": "1.22.5"
+        },
+        "47290b48672b5ff6016277e61e32d8c168c86bfb05f43c6151a331eab578e56c": {
+          "file": "dandan-api/47290b48672b.js",
           "upstream_version": "1.22.4"
         }
       }

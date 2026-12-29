@@ -1,0 +1,28 @@
+--- a/danmu_api/sources/mango.js
++++ b/danmu_api/sources/mango.js
+@@ -549,12 +549,22 @@
+     const segmentList = segmentResult.segmentList;
+     log("info", `[mango] 弹幕分段数量: ${segmentList.length}`);
+ 
+-    // 分批并发请求，数据级通道回退在 getEpisodeSegmentDanmu 内完成
+-    const promises = segmentList.map(segment => this.getEpisodeSegmentDanmu(segment));
++    // [并发补丁] 原版一次性同时发出全部分段请求（常见 100 个），和其他抓取叠加时会超过出站代理的连接上限，
++    // 部分请求卡到超时。改为最多 32 个同时进行的请求池，结果顺序与原来一致；通道回退仍在 getEpisodeSegmentDanmu 内完成
++    const __results = new Array(segmentList.length);
++    let __next = 0;
++    const __worker = async () => {
++      while (__next < segmentList.length) {
++        const __i = __next++;
++        try { __results[__i] = { status: "fulfilled", value: await this.getEpisodeSegmentDanmu(segmentList[__i]) }; }
++        catch (e) { __results[__i] = { status: "rejected", reason: e }; }
++      }
++    };
+ 
+     let contents = [];
+     try {
+-      const results = await Promise.allSettled(promises);
++      await Promise.all(Array.from({ length: Math.min(32, segmentList.length) }, __worker));
++      const results = __results;
+       for (const result of results) {
+         if (result.status === "fulfilled" && Array.isArray(result.value)) {
+           contents.push(...result.value);

@@ -1,0 +1,58 @@
+--- a/danmu_api/utils/http-util.js
++++ b/danmu_api/utils/http-util.js
+@@ -200,6 +200,20 @@
+   return publicFetchAgent;
+ }
+ 
++// [DNS 补丁] 同一主机 60 秒内只解析一次、并发请求共用一次解析：原版每个弹幕分段都查一次 DNS，几十上百段要排队几秒
++const DNS_CACHE_MS = 60000;
++const dnsCacheByHost = new Map();
++function lookupCached(dnsPromises, host) {
++  const hit = dnsCacheByHost.get(host);
++  if (hit && Date.now() - hit.time < DNS_CACHE_MS) return hit.promise;
++  const entry = { time: Date.now(), promise: dnsPromises.lookup(host, { all: true, verbatim: true }) };
++  entry.promise.catch(() => { if (dnsCacheByHost.get(host) === entry) dnsCacheByHost.delete(host); });
++  dnsCacheByHost.delete(host);
++  dnsCacheByHost.set(host, entry);
++  while (dnsCacheByHost.size > PINNED_ADDRESS_LIMIT) dnsCacheByHost.delete(dnsCacheByHost.keys().next().value);
++  return entry.promise;
++}
++
+ async function getEnvProxyAgent(proxyUrl) {
+   if (!proxyUrl) return null;
+   if (envProxyAgents.has(proxyUrl)) return envProxyAgents.get(proxyUrl);
+@@ -304,7 +318,7 @@
+   }
+   let records;
+   try {
+-    records = await dnsPromises.lookup(host, { all: true, verbatim: true });
++    records = await lookupCached(dnsPromises, host);
+   } catch (error) {
+     const code = error?.code;
+     if (!code || DNS_RUNTIME_UNAVAILABLE_CODES.has(code)) {
+@@ -485,7 +499,7 @@
+     // 设置超时时间（默认5秒）
+     const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
+     const controller = new AbortController();
+-    const timeoutId = setTimeout(() => controller.abort(), timeout);
++    let timeoutId = setTimeout(() => controller.abort(), timeout);
+ 
+     // 链接外部中断信号并获取清理函数
+     const cleanupSignal = linkSignal(options.signal, controller);
+@@ -505,6 +519,8 @@
+         });
+ 
+       clearTimeout(timeoutId);
++      // [正文超时补丁] 原版收到响应头就取消超时，正文传到一半卡住会一直等（实测等满 120 秒才断开）；给正文也加上限，有重试的请求尽快重试
++      timeoutId = setTimeout(() => controller.abort(), Math.max(timeout, maxRetries > 0 ? 8000 : 30000));
+ 
+       // 非 2xx 且不在白名单内的状态码抛出异常
+       if (!response.ok && !validStatusCodes.includes(response.status)) {
+@@ -660,6 +676,7 @@
+         continue;
+       }
+     } finally {
++      clearTimeout(timeoutId);
+       // 请求生命周期结束，释放监听器内存引用
+       cleanupSignal();
+     }
