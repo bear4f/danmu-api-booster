@@ -18,8 +18,10 @@
    这类季以后不会被自动改动。
 5. 预检：播放一部剧后，等播放器空闲几分钟，再核对这一季最新一集和前后两季的第 1 集、最新一集，
    错了就修（没播过的季也能提前改好，第一次打开就是对的）。每部剧每季 3 天最多一次。
-6. 弹幕数兜底：每季第一次播放时，比较其他平台同一集的弹幕数；选中的源不到最多那个的一半
-   （且相差 1000 条以上）就改用弹幕最多的平台并推送。booster.conf 的 COUNT_CHECK_SKIP 里的剧不比较。
+6. 弹幕数兜底：每季第一次播放和预检时，比较其他平台同一集的弹幕数；有平台多出三成以上
+   （且至少多 500 条）就改用弹幕最多的平台并推送。booster.conf 的 COUNT_CHECK_SKIP 里的剧不比较。
+7. 没匹配到：服务端没有匹配结果、但 TMDB 有这一集时，找同名同年（或播出日期逐集对得上）的条目写规则；
+   找不到只报告，不拿相近的剧顶替。
 
 每次写规则都会用原文件名和另外几集重新匹配验证：结果对了才保留，不对立即撤回。
 只管手机端这类走 POST match 的播放器；Hills 电脑版按剧名搜索自己挑结果，服务器规则管不到。
@@ -880,6 +882,8 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
     except Exception:
         pass
     s0 = season_of(m0.get("animeTitle", ""))
+    if not m0 and not (exp and str(e) in exp["eps"]):
+        return "skip"  # 没有匹配结果、TMDB 也没有这一集：没有可核对的依据，不猜
     if exp:
         v, why = verdict(m0, exp, e)
         if v == "bad" and "播出日期" in why and m0.get("animeId") and not dates_ok(tok, state, m0["animeId"]):
@@ -962,7 +966,10 @@ def handle_auto(tok, q, m0, dry, state, audit=False):
     for c, tgt in order:
         rules, chk = seg_rules(title, s, tgt, [[1, 1]]), extra
         dr = date_rules(tok, title, s, exp, c, tgt) if exp else None
-        if exp and rank(c and (c, tgt))[0] == 2 and not dr:
+        if exp and rank((c, tgt))[0] == 2 and not dr:
+            continue
+        # 名字不一样的（衍生节目、同名系列），或者标明是别的版本的，只有按播出日期对得上才用；宁可报告也不配错
+        if exp and not dr and (core(c["animeTitle"]) != core(title) or BAD_WORDS.search(c["animeTitle"])):
             continue
         if dr:
             rules = dr[0]
@@ -1033,11 +1040,13 @@ def run_precheck(tok, dry, state):
         try:
             m = match(tok, q)
             if not m:
-                print(f"{now_s()} 预检 {q}：没有匹配结果", flush=True)
+                handle_empty(tok, q, dry, state)
                 continue
             r = handle_auto(tok, q, {"animeTitle": m.get("animeTitle"), "episodeTitle": m.get("episodeTitle"),
                                      "animeId": m.get("animeId")}, dry, state, audit=True)
             print(f"{now_s()} 预检 {r} {q} -> {desc(m)}", flush=True)
+            if r in ("ok", "fixed"):
+                recheck_count(tok, q, dry, state)
         except Exception as ex:
             print(f"{now_s()} 预检 {q} 出错：{ex}", flush=True)
 
@@ -1069,9 +1078,15 @@ def count_skipped(title, s, state):
     return core(title) in skip | mapped or [core(title), s] in state.get("user_keys", [])
 
 
+def better(best, cur):
+    """弹幕多出三成以上且至少多 500 条才值得换，差不多的不来回换。"""
+    return best >= 1.3 * max(cur, 1) and best - cur >= 500
+
+
 def check_count(tok, q, m0, dry, state):
-    """每季第一次播放（核对无误后）：比较其他平台同一集的弹幕数，选中的不到最多那个的一半
-    且相差 1000 条以上，就把这一季改到弹幕最多的平台（写规则并验证）。取弹幕失败的，下次播放再比。"""
+    """每季第一次播放和空闲预检时（核对无误后）：比较各平台同一集的弹幕数，有平台明显更多（见 better）
+    就把这一季改到弹幕最多的平台（写规则并验证）。多得不到一倍的，再比另一集，两集都多才换。
+    取弹幕失败的，下次再比。"""
     title, s, e = parse_query(q)
     hk = f"cnt|{core(title)}|{s}"
     cur_pl = plat_of(m0.get("episodeTitle"))
@@ -1083,19 +1098,26 @@ def check_count(tok, q, m0, dry, state):
         return
     state["handled"][hk] = time.time()
     want = part_key(exp["names"].get(str(e)))
+    s0 = season_of(m0.get("animeTitle") or "")
     others = {}
     for c in api(tok, "/api/v2/search/anime?keyword=" + urllib.parse.quote(title)).get("animes", []):
         at = c.get("animeTitle", "")
         if year_of(at) != exp["year"] or BAD_WORDS.search(at) or core(at) != core(title):
             continue
+        if season_of(at) not in (None, s, s0):
+            continue  # 同一年出了两季的，季号要对得上
         try:
             eps = api(tok, f"/api/v2/bangumi/{c['animeId']}")["bangumi"]["episodes"]
         except Exception:
             continue
         k = find_ep(eps, e, want)
         pl = plat_of(eps[k - 1].get("episodeTitle")) if k else None
-        if pl and "&" not in pl and pl != cur_pl and pl not in others:
-            others[pl] = (c, eps, k)
+        if not pl or "&" in pl or pl == cur_pl or pl in others:
+            continue
+        if verdict({"animeTitle": at, "episodeTitle": eps[k - 1].get("episodeTitle")}, exp, e)[0] == "bad" and \
+                dates_ok(tok, state, c["animeId"]):
+            continue  # 播出日期对不上，不是同一集
+        others[pl] = (c, eps, k)
         if len(others) >= 4:
             break
     if not others:
@@ -1114,16 +1136,21 @@ def check_count(tok, q, m0, dry, state):
             print(f"{now_s()} 弹幕数 {q}：{pl} 取弹幕失败 {ex}", flush=True)
             state["handled"].pop(hk, None)
     print(f"{now_s()} 弹幕数 {q}：当前 {cur_pl} {cur_n}；" + "、".join(f"{p} {n}" for p, n in counts.items()), flush=True)
-    if not counts:
-        return
-    pl = max(counts, key=counts.get)
-    best = counts[pl]
-    if best < 2 * max(cur_n, 1) or best - cur_n < 1000:
-        return
-    c, eps, _ = others[pl]
+    ns = aired(exp)
+    # 从多到少试：最多的那个平台分集对不齐时，退而用第二多的
+    for pl in sorted(counts, key=counts.get, reverse=True):
+        if not better(counts[pl], cur_n):
+            return
+        if switch_platform(tok, q, exp, ns, want, cur_pl, cur_n, pl, counts[pl], others[pl], dry):
+            return
+
+
+def switch_platform(tok, q, exp, ns, want, cur_pl, cur_n, pl, best, entry, dry):
+    """把这一季改到平台 pl。返回 True 表示已有结论（换了，或另一集比下来不值得换）；False 表示这个平台用不了。"""
+    title, s, e = parse_query(q)
+    c, eps, _ = entry
     tgt = re.sub(r"\s*from\s+\S+\s*$", "", c["animeTitle"]).strip()
     msg = f"{q} 用的 {cur_pl} 只有 {cur_n} 条弹幕，{pl} 有 {best} 条"
-    ns = aired(exp)
     kmap = {}
     for n in ns:
         kk = find_ep(eps, n, part_key(exp["names"].get(str(n))) if want else None)
@@ -1132,21 +1159,54 @@ def check_count(tok, q, m0, dry, state):
     runs = to_runs(sorted(kmap.items()))
     if e not in kmap or len(kmap) < 0.8 * len(ns) or len(runs) > 25:
         report(f"⚠️ {msg}，但 {pl} 这一季分集不全/对不齐，未换源", dry)
-        return
+        return False
+    have = sorted(kmap)
+    n2 = next((n for n in (have[0], have[-1], have[len(have) // 2]) if n != e), None)
+    if n2 and best < 2 * max(cur_n, 1):
+        try:
+            m2 = match(tok, f"{title} S{s:02d}E{n2:02d}")
+            if m2 and plat_of(m2.get("episodeTitle")) == cur_pl:
+                a, b = comment_count(tok, m2["episodeId"]), comment_count(tok, eps[kmap[n2] - 1]["episodeId"])
+                print(f"{now_s()} 弹幕数 {title} S{s:02d}E{n2:02d}：当前 {cur_pl} {a}；{pl} {b}", flush=True)
+                if b <= a:
+                    return True  # 只有这一集多，整季不换
+        except Exception as ex:
+            print(f"{now_s()} 弹幕数 {q}：比较第 {n2} 集失败 {ex}", flush=True)
+            return True
     rules = seg_rules(title, s, tgt, runs, f" @{pl}")
     def ok_for(n):
         x = eps[kmap[n] - 1]
         return lambda m: bool(m) and (m.get("episodeId") == x.get("episodeId") or (
             plat_of(m.get("episodeTitle")) == pl and norm_ep(m.get("episodeTitle")) == norm_ep(x.get("episodeTitle"))))
-    have = sorted(kmap)
     extra = [(f"{title} S{s:02d}E{n:02d}", ok_for(n)) for n in dict.fromkeys([have[0], have[-1]]) if n != e]
     good, _ = try_rule(tok, q, rules, ok_for(e), dry, extra)
     if not good:
         report(f"⚠️ {msg}，换源规则验证不通过，已撤回", dry)
-        return
+        return False
     report(f"🔀 已换源：{msg}，这一季改用 {pl}（「{tgt}」），规则：{'; '.join(rules)}", dry)
-    if not dry:
-        bc.push("弹幕服务 · 已换源", f"{title} 第{s}季：{msg}，这一季已改用 {pl}。")
+    return True
+
+
+def recheck_count(tok, q, dry, state):
+    """刚修正过匹配：按修正后的结果再比一次弹幕数。"""
+    m = None if dry else match(tok, q)
+    if m:
+        check_count(tok, q, {**m, "cid": m.get("episodeId")}, dry, state)
+
+
+def handle_empty(tok, q, dry, state):
+    """播放器匹配后没有拉弹幕：确认服务端确实没有匹配结果，再按 TMDB 找对的条目加规则。每季每天一次。"""
+    title, s, e = parse_query(q)
+    k = f"empty|{core(title)}|{s}"
+    if s < 1 or time.time() - state["handled"].get(k, 0) < 86400:
+        return
+    state["handled"][k] = time.time()
+    if match(tok, q):
+        return  # 有匹配结果，只是播放器没拉弹幕
+    r = handle_auto(tok, q, {}, dry, state)
+    print(f"{now_s()} 没有匹配结果 {q}：{r}", flush=True)
+    if r == "fixed":
+        recheck_count(tok, q, dry, state)
 
 
 def run_audit(tok, names, dry, state):
@@ -1310,7 +1370,17 @@ def main():
         title, s, e = parse_query(ev["q"])
         later = [x for x in events[i + 1:] if x.get("ip") == ip and x["t"] <= ev["t"] + CORRECTION_WINDOW + RESULT_WINDOW]
         auto = next((x for x in later if "cid" in x and x["t"] <= ev["t"] + RESULT_WINDOW), None)
-        if not auto or auto["cid"] not in idx:
+        if not auto:
+            # 同一台设备 2 分钟内又匹配了别的，多半是划过去了，不算没匹配到
+            again = any(x["path"].endswith("/api/v2/match") and x["t"] <= ev["t"] + RESULT_WINDOW for x in later)
+            if not again and not old_done and ("e|" + eid) not in state["done"]:
+                state["done"]["e|" + eid] = now
+                try:
+                    handle_empty(tok, ev["q"], dry, state)
+                except Exception as ex:
+                    print(f"{now_s()} 处理没有匹配结果的 {ev['q']} 出错：{ex}", flush=True)
+            continue
+        if auto["cid"] not in idx:
             continue
 
         # 第一步（播放后 2 分钟内就做）：按 TMDB 核对这次自动匹配，对了就锁定这一季，错了就修
@@ -1321,9 +1391,12 @@ def main():
                   "animeId": a0.get("animeId"), "k": i0 + 1, "cid": auto["cid"]}
             r = handle_auto(tok, ev["q"], dict(m0), dry, state)
             queue_precheck(state, title, s, e)
-            if r == "ok":
+            if r in ("ok", "fixed"):
                 try:
-                    check_count(tok, ev["q"], m0, dry, state)
+                    if r == "ok":
+                        check_count(tok, ev["q"], m0, dry, state)
+                    else:
+                        recheck_count(tok, ev["q"], dry, state)
                 except Exception as ex:
                     print(f"{now_s()} 弹幕数比较出错：{ex}", flush=True)
 
