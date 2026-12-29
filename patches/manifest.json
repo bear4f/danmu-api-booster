@@ -148,7 +148,7 @@
     "dandan-api.js": {
       "label": "选源",
       "dir": "apis",
-      "impact": "容易选到弹幕很少的平台（PLATFORM_ORDER 只有第一个平台起作用，搜索列表按来源排）",
+      "impact": "容易选到弹幕很少的平台或配到别的季、衍生版（PLATFORM_ORDER 只有第一个平台起作用，没有这一季时拿别的季顶替）",
       "compatible": {},
       "variants": {
         "a97dfb89d9bbdc46c7c06dee78b09ed51b09dd4bec9513604114b62856ece22a": {

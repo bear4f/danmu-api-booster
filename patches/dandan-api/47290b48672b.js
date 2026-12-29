@@ -1702,7 +1702,7 @@ function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform 
   
   // 策略1：从集标题中提取集数进行匹配
   for (const ep of platformEpisodes) {
-    const extractedNumber = extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly);
+    const extractedNumber = extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly) ?? titleEpisodeNumber(ep.episodeTitle);
     if (episode === targetEpisode && extractedNumber === targetEpisode) {
       log("info", `[system] [match] Found episode by title number: ${ep.episodeTitle} (extracted: ${extractedNumber})`);
       return ep;
@@ -1711,7 +1711,7 @@ function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform 
 
   // 没有 offset 映射且标题含明确集号时，精确匹配失败就应视为目标集缺失。
   // 数组位置和生成的 episodeNumber 只能用于无集号标题或 offset 映射场景。
-  const hasExplicitEpisodeNumbers = platformEpisodes.some(ep => extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly) !== null);
+  const hasExplicitEpisodeNumbers = platformEpisodes.some(ep => (extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly) ?? titleEpisodeNumber(ep.episodeTitle)) !== null);
   const canUsePositionalFallback = episode !== targetEpisode || !hasExplicitEpisodeNumbers;
 
   if (canUsePositionalFallback) {
@@ -2084,6 +2084,9 @@ function trimSeasonCapacityEpisodes(episodes) {
 }
 
 function findCrossSeasonEpisodeMap(searchData, title, year, season, episode, platform, detailStore, preference = null) {
+  // [选源补丁] "奔跑吧3粉丝悠享版""你好，星期六 2023"会被当成第 1 季，不让它们参与跨季顺延
+  const wantedTitle = titleIdentity(title).full;
+  searchData = { ...searchData, animes: searchData.animes.filter(anime => candidateSeasonFor(anime, wantedTitle) === resolveCandidateSeason(anime)) };
   if (!hasSeasonEpisode(season, episode) || Number(season) === 0) return { resEpisode: null, resAnime: null };
   log("info", `[system] [spillover] 当前季集匹配策略失败 (S${season}E${episode})，正在进行跨季集数映射匹配...`);
   const seasonMap = new Map();
@@ -2442,11 +2445,14 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
         });
 
         // 逻辑：如果有更好的分数，或者之前没有匹配到任何结果，则更新
-        if (currentScore > bestRes.score) {
+        // [选源补丁] 同分时，集标题写明就是这一集的，优先于按位置数出来的
+        const numberHit = hasSeasonEpisode(season, episode) && titleEpisodeNumber(matchedEpisode.episodeTitle) === Number(episode);
+        if (currentScore > bestRes.score || (currentScore === bestRes.score && numberHit && !bestRes.numberHit)) {
              bestRes = {
                 anime: anime,
                 episode: matchedEpisode,
                 score: currentScore,
+                numberHit,
                 // [选源补丁] 记下是否真的命中这一轮要找的平台
                 platformHit: !platform || platformScore > 0 || isPreferredAnime
             };
@@ -2497,7 +2503,7 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
   // 兜底先尝试季号与目标季一致的候选，全部落空后再退回不限季的取值逻辑，避免直接取到其它季的同集号
   const sameSeasonAnimes = [];
   const restAnimes = [];
-  const seasonCandidates = candidatesForRequestedSeason(searchData.animes, season);
+  const seasonCandidates = fallbackCandidates(candidatesForRequestedSeason(searchData.animes, season), title, season, year);
   for (const anime of seasonCandidates) {
     if (hasSeasonValue(season) && resolveCandidateSeason(anime) === Number(season)) {
       sameSeasonAnimes.push(anime);
@@ -2738,9 +2744,138 @@ export function buildSearchAnimeUrl(baseUrl, keyword, season, episode) {
   return searchUrl;
 }
 
-// [选源补丁] 同一部剧在不同平台的条目：标题（含季、年份）相同，只有【类型】和来源不同
+// [选源补丁] 拆出剧名、季号、年份："奔跑吧 第二季(2018)【综艺】from youku" -> { full, base: '奔跑吧', season: 2, year }
+function titleIdentity(text) {
+  const head = String(text || '').split('【')[0];
+  const year = head.match(/[（(]\s*((?:19|20)\d{2})\s*[)）]/)?.[1] || '';
+  const raw = head.replace(/[（(]\s*(?:(?:19|20)\d{2}|N\/A|未知)?\s*[)）]/gi, ' ')
+    .replace(/[（(]?(?:日语|日配|原声)版?[)）]?\s*$/, '').trim();
+  const info = extractSeasonNumberFromAnimeTitle(raw);
+  return { full: normalizeTitleForMatch(raw), base: normalizeTitleForMatch(info.baseTitle || raw), season: info.season, year };
+}
+
+// [选源补丁] 同一部剧在不同平台的条目：剧名、季、年份都相同（"第2季"和"第二季"算同一季，没写季号算第 1 季）
 function sameTitleKey(anime) {
-  return String(anime?.animeTitle || '').split('【')[0].trim();
+  const { base, season, year } = titleIdentity(anime?.animeTitle);
+  return `${base}|${season ?? 1}|${year}`;
+}
+
+// [选源补丁] 集标题里的集号，除了数字也认"第十集"
+function titleEpisodeNumber(title) {
+  const number = extractEpisodeNumberFromTitle(title);
+  if (number !== null) return number;
+  const chinese = String(title || '').match(/第\s*([零一二两三四五六七八九十百]+)\s*[集话話回]/);
+  return chinese ? convertChineseNumber(chinese[1]) : null;
+}
+
+// [选源补丁] 换平台前核对是不是同一集：集号一致才换，看不出集号的（综艺按位置数的）不换，宁可弹幕少也不配错集
+function sameEpisodeNumber(current, other) {
+  const number = titleEpisodeNumber(current?.episodeTitle);
+  return number !== null && number === titleEpisodeNumber(other?.episodeTitle);
+}
+
+// [选源补丁] 候选是第几季。除了标准写法，还认"中餐厅5 VIP加长版"这种数字夹在中间的；"花儿与少年2026"这类用年份区分的返回 'year'
+function candidateSeasonFor(anime, wanted) {
+  const { full, season } = titleIdentity(anime?.animeTitle);
+  if (season !== null && full !== wanted) return season;
+  if (wanted && full.startsWith(wanted)) {
+    const rest = full.slice(wanted.length);
+    if (/^(?:19|20)\d{2}(?!\d)/.test(rest)) return 'year';
+    const number = rest.match(/^\d{1,2}(?!\d)/);
+    if (number) return Number(number[0]);
+  }
+  if (full !== wanted) return resolveCandidateSeason(anime);
+  // 标题没写季号、别名写了"第三季"的，按别名算
+  const aliasSeasons = new Set((Array.isArray(anime?.aliases) ? anime.aliases : []).map(titleIdentity)
+    .filter(alias => alias.base === wanted && alias.season !== null).map(alias => alias.season));
+  return aliasSeasons.size === 1 ? [...aliasSeasons][0] : 1;
+}
+
+// [选源补丁] 剧名和季号都对得上的条目（不含"粉丝悠享版/纯享版/国语版"这类衍生条目），匹配时先只在这些里面选
+function exactTitleCandidates(animes, title, season, preferAnimeId) {
+  const wanted = titleIdentity(title).full;
+  const seasonFits = value => value === null ? season === 1 : value === season;
+  return animes.filter(anime => {
+    if (preferAnimeId != null && [anime.bangumiId, anime.animeId].some(id => String(id) === String(preferAnimeId))) return true;
+    const main = titleIdentity(anime.animeTitle);
+    if (main.full === wanted || (main.base === wanted && seasonFits(main.season))) return true;
+    if (main.season !== null && main.season !== season) return false;
+    return (Array.isArray(anime.aliases) ? anime.aliases : []).some(alias => {
+      const other = titleIdentity(alias);
+      return other.base === wanted && seasonFits(other.season ?? main.season);
+    });
+  });
+}
+
+// [选源补丁] 兜底也不能乱认：外传、加长版、纯享版这类衍生版本不当正片；
+// 中文片名一个连续两字都对不上的不算同一部；片名不完全一样时，电影和第 1 季的年份差一年以上也不算
+// 名字不完全一样的条目，集标题又明写着别的集号（找第 1 集却是"第25话"），说明是续篇，不能按位置硬套
+function conflictsWithEpisode(matched, wanted, season, episode) {
+  if (!hasSeasonEpisode(season, episode) || Number(season) === 0) return false;
+  const { full, base, season: own } = titleIdentity(matched.resAnime.animeTitle);
+  if (full === wanted || (base === wanted && own !== null)) return false;
+  if (candidateSeasonFor(matched.resAnime, wanted) !== Number(season)) return false; // 跨季顺延到别的季，集号本来就不同
+  const number = String(matched.resEpisode?.episodeTitle || '').match(/第\s*(\d+)\s*[集话話回]/)?.[1];
+  return number !== undefined && Number(number) !== Number(episode);
+}
+const SPINOFF_WORDS = ['外传', '番外', '特别篇', '特别版', '特约版', '升级版', '视角版', 'plus版', '衍生', '加料', '纯享', '悠享', '粉丝', '秘密版', '加长', '会员版', 'vip', 'vlog', '吃播', '彩蛋', '花絮', '幕后', '直拍', '先导', '预告', '解说', '速看', '未播', '越南', '泰语', 'reaction'];
+function isRelatedCandidate(anime, wanted, season, year) {
+  const own = titleIdentity(anime?.animeTitle);
+  if (SPINOFF_WORDS.some(word => own.full.toLowerCase().includes(word) && !wanted.toLowerCase().includes(word))) return false;
+  const names = [own, ...(Array.isArray(anime?.aliases) ? anime.aliases : []).map(titleIdentity)];
+  if (own.full === wanted || own.base === wanted) return true;
+  const kind = String(anime?.animeTitle || '').match(/【([^】]*)】/)?.[1] || '';
+  if (hasSeasonValue(season) && (kind === '电影' || (/剧场版|电影版/.test(own.full) && !/剧场版|电影版/.test(wanted)))) return false;
+  // 综艺"披荆斩棘3 团建不打烊"：季号后面还有副标题的是衍生节目；"丝路季""黄河篇"这类是正片
+  if (kind === '综艺' && own.full.startsWith(wanted)) {
+    const extra = own.full.slice(wanted.length).match(/^(?:第?[\d一二三四五六七八九十]+季?)(.+)$/)?.[1];
+    if (extra && !/^\d|[季篇]$/.test(extra)) return false;
+  }
+  if (isAnimeLibraryEntry(anime) || names.some(name => name.full === wanted || name.base === wanted)) return true;
+  if (year && own.year && (!hasSeasonValue(season) || Number(season) === 1) && Math.abs(Number(own.year) - Number(year)) > 1) return false;
+  const chinese = text => /[\u4e00-\u9fff]/.test(text) && !/[\u3040-\u30ff]/.test(text);
+  if (!chinese(wanted)) return true;
+  const comparable = names.filter(name => chinese(name.full));
+  if (!comparable.length) return true;
+  return comparable.some(name => [...wanted].slice(1).some((char, index) => name.full.includes([...wanted][index] + char)));
+}
+
+// [选源补丁] 兜底时允许哪些候选、按什么顺序。原版在没有这一季时会拿别的季的同集号顶上（第 9 季配到"第5季 加长版"），
+// 宁可不匹配也不配错：剧集只留季号相同的；电影去掉续作，按片名接近程度排
+function fallbackCandidates(animes, title, season, year) {
+  const wanted = titleIdentity(title).full;
+  if (!wanted) return animes;
+  if (Number(season) !== 0 || !hasSeasonValue(season)) animes = animes.filter(anime => isRelatedCandidate(anime, wanted, season, year));
+  const byRank = (list, rank) => list.map((anime, index) => ({ anime, index, rank: rank(anime) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index).map(item => item.anime);
+  if (!hasSeasonValue(season)) {
+    const pairs = text => new Set([...text].slice(1).map((char, index) => text[index] + char));
+    const target = pairs(wanted);
+    const distance = anime => {
+      const own = pairs(titleIdentity(anime.animeTitle).full);
+      const common = [...own].filter(pair => target.has(pair)).length;
+      return -Math.round(100 * 2 * common / Math.max(own.size + target.size, 1));
+    };
+    return byRank(animes.filter(anime => {
+      const { full, base, season: part } = titleIdentity(anime.animeTitle);
+      return full === wanted || base !== wanted || part === null || part === 1;
+    }), distance);
+  }
+  if (Number(season) === 0) return animes;
+  const same = [];
+  const yearNamed = [];
+  for (const anime of animes) {
+    const own = candidateSeasonFor(anime, wanted);
+    if (own === Number(season)) same.push(anime);
+    else if (own === 'year' && year && extractYear(anime.animeTitle) === year) same.push(anime);
+    else if (own === 'year') yearNamed.push(anime);
+    else log('info', `[system] [match] Fallback: skip other season (S${own}) for S${season}: ${anime.animeTitle}`);
+  }
+  if (!same.length && Number(season) === 1 && new Set(yearNamed.map(sameTitleKey)).size === 1) return yearNamed;
+  return byRank(same, anime => {
+    const { full, base } = titleIdentity(anime.animeTitle);
+    return base === wanted || full === wanted ? 0 : full.startsWith(wanted) ? 1 : 2;
+  });
 }
 
 // [选源补丁] 动漫库（弹弹play / 巴哈姆特 / Animeko）的条目不参与换平台：动漫在这些库里通常比视频平台的版本更全
@@ -2775,12 +2910,26 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
   // [选源补丁] 多集剧固定加 100 分，平台得 0 分的候选也会当作"命中第一个平台"返回，PLATFORM_ORDER 后面的平台没有机会。
   // 这种结果先留着，再到同名同年的条目里按 PLATFORM_ORDER 往下找，找到就换平台，找不到仍用它；不会换成别的剧或别的年份
   let offPlatform = null;
+  // 第一轮只看剧名和季号完全一致的条目，都没有这一集时第二轮再看全部
+  // 衍生版本、对不上的片名一开始就排除；手动选过的、规则指定平台的不动
+  const preferred = anime => globals.rememberLastSelect && preferAnimeId != null
+    && [anime.bangumiId, anime.animeId].some(id => String(id) === String(preferAnimeId));
+  const wantedTitle = titleIdentity(title).full;
+  if (!preference && wantedTitle && !(hasSeasonValue(season) && Number(season) === 0)) {
+    const related = directData.animes.filter(anime => preferred(anime) || isRelatedCandidate(anime, wantedTitle, season, year));
+    if (related.length < directData.animes.length) directData = { ...directData, animes: related };
+  }
+  const exactAnimes = !preference && hasSeasonEpisode(season, episode) && Number(season) !== 0
+    ? exactTitleCandidates(directData.animes, title, Number(season), globals.rememberLastSelect ? preferAnimeId : null) : [];
+  const rounds = exactAnimes.length && exactAnimes.length < directData.animes.length
+    ? [{ ...directData, animes: exactAnimes }, directData] : [directData];
+  for (const roundData of rounds)
   for (const exactOnly of (preference && hasSeasonEpisode(season, episode) ? [true, false] : [false])) {
     for (const platform of dynamicPlatformOrder) {
       if (offPlatform && !platform) continue;
       const matchData = offPlatform
-        ? { ...directData, animes: directData.animes.filter(anime => sameTitleKey(anime) === sameTitleKey(offPlatform.resAnime)) }
-        : directData;
+        ? { ...roundData, animes: roundData.animes.filter(anime => sameTitleKey(anime) === sameTitleKey(offPlatform.resAnime)) }
+        : roundData;
       const matched = await matchAniAndEp(
         season, episode, year, matchData, title, req, platform, preferAnimeId, offsets, detailStore, hasTitlePreference, exactOnly
       );
@@ -2789,6 +2938,11 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
         selected: Boolean(matched.resAnime),
         candidates: matched.candidates || [],
       });
+      if (roundData !== directData && matched.matchOrigin === 'spillover') continue;
+      if (matched.resAnime && !preference && !preferred(matched.resAnime) 
+        && conflictsWithEpisode(matched, wantedTitle, season, episode)) continue;
+      if (offPlatform && matched.resAnime && hasSeasonEpisode(season, episode)
+        && !sameEpisodeNumber(offPlatform.resEpisode, matched.resEpisode)) continue;
       if (matched.resAnime && platform && matched.platformHit === false && !isAnimeLibraryEntry(matched.resAnime)) {
         offPlatform = offPlatform || matched;
         continue;
@@ -2808,6 +2962,9 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
     directData, req, season, episode, year, title, null, null, offsets, detailStore,
     preference && { seriesData: searchData, platforms: dynamicPlatformOrder, seasonIndexes, matchesSeries: preference.matchesSeries }
   );
+  if (resAnime && !preference && !preferred(resAnime) && conflictsWithEpisode({ resAnime, resEpisode }, wantedTitle, season, episode)) {
+    return { resAnime: null, resEpisode: null, spilloverMatched: false, platformAttempts, matchOrigin: 'fallback', seasonTrail };
+  }
   return { resAnime, resEpisode, spilloverMatched: isSpillover, platformAttempts, matchOrigin: isSpillover ? 'spillover' : 'fallback', seasonTrail };
 }
 
@@ -3719,22 +3876,26 @@ async function recoverNumberedMatch(attempt, request, req, recoveryTicket) {
 
 // Extracted function for GET /api/v2/search/episodes
 // [选源补丁] 播放器按"剧名+集数"搜索时通常取第一条，原版按来源顺序返回，第一条可能是别的剧，也可能是弹幕很少的平台（如咪咕）。
-// ① 剧名和搜索词完全一致的排前面，其次是以搜索词开头的（续作、分季），其余在后；
+// ① 剧名和搜索词完全一致的排前面，其次是各季，再次是以搜索词开头的（加长版、纯享版等衍生条目），其余在后；
 // ② 同名同年的条目之间按 PLATFORM_ORDER 重排，只在它们原来占的位置里互换；动漫库的条目不动
-function orderEpisodeSearchResults(animes, keyword, getEpisodePlatforms) {
+function orderEpisodeSearchResults(animes, keyword, episode, getEpisodes) {
   if (animes.length < 2) return animes;
   const plain = text => String(text || '').toLowerCase().replace(/[\s·・:：,，.。!！?？\-—_~～'"“”‘’《》]+/g, '');
   const wanted = plain(keyword);
   const closeness = anime => {
-    const name = plain(sameTitleKey(anime).replace(/\(\d{4}\)\s*$/, ''));
+    const name = plain(String(anime?.animeTitle || '').split('【')[0].replace(/\(\d{4}\)\s*$/, ''));
     if (!wanted || name === wanted || name.replace(/(第[一1]季|season1|s0?1)$/, '') === wanted) return 0;
-    return name.startsWith(wanted) ? 1 : 2;
+    if (!name.startsWith(wanted)) return 3;
+    return /^(?:第[\d一二三四五六七八九十]+季|season\d+|s\d+|\d{1,2}|20\d{2})$/.test(name.slice(wanted.length)) ? 1 : 2;
   };
   const platforms = globals.platformOrderArr.filter(Boolean);
   const rankOf = anime => {
-    const tags = [...new Set(getEpisodePlatforms(anime))];
+    const episodes = getEpisodes(anime);
+    const tags = [...new Set(episodes.map(item => extractEpisodeTitle(item.episodeTitle)))];
+    // 要找第 N 集时，集标题写明是第 N 集的条目排在看不出集号的前面
+    const unsure = /^\d+$/.test(episode) && !episodes.some(item => titleEpisodeNumber(item.episodeTitle) === Number(episode));
     const rank = platforms.findIndex(platform => tags.some(tag => scoreAnimePlatform(anime, platform, tag) > 0));
-    return rank < 0 ? platforms.length : rank;
+    return (rank < 0 ? platforms.length : rank) + (unsure ? 100 : 0);
   };
   const ordered = animes.map((anime, index) => ({ anime, index, closeness: closeness(anime) }))
     .sort((left, right) => left.closeness - right.closeness || left.index - right.index)
@@ -3860,7 +4021,7 @@ export async function searchEpisodes(url) {
   }
 
   const episodePlatforms = item => results.get(item).episodes.map(ep => extractEpisodeTitle(ep.episodeTitle));
-  const resultAnimes = orderSearchResults(orderEpisodeSearchResults([...results.keys()], anime, episodePlatforms), preference,
+  const resultAnimes = orderSearchResults(orderEpisodeSearchResults([...results.keys()], anime, episode, item => results.get(item).episodes), preference,
     episodePlatforms).map(item => results.get(item));
   // 命中的集标题让用户直接看到请求的集数对应到哪些平台的哪一集，最多展示 5 条
   const matchedEpisodeTitles = [];
