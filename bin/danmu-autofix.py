@@ -18,8 +18,8 @@
    这类季以后不会被自动改动。
 5. 预检：播放一部剧后，等播放器空闲几分钟，再核对这一季最新一集和前后两季的第 1 集、最新一集，
    错了就修（没播过的季也能提前改好，第一次打开就是对的）。每部剧每季 3 天最多一次。
-6. 弹幕数兜底：每季第一次播放时，比较其他平台同一集的弹幕数；选中的源不到最多那个的 1/5
-   （且相差 2000 条以上）就改用弹幕最多的平台并推送。booster.conf 的 COUNT_CHECK_SKIP 里的剧不比较。
+6. 弹幕数兜底：每季第一次播放时，比较其他平台同一集的弹幕数；选中的源不到最多那个的一半
+   （且相差 1000 条以上）就改用弹幕最多的平台并推送。booster.conf 的 COUNT_CHECK_SKIP 里的剧不比较。
 
 每次写规则都会用原文件名和另外几集重新匹配验证：结果对了才保留，不对立即撤回。
 只管手机端这类走 POST match 的播放器；Hills 电脑版按剧名搜索自己挑结果，服务器规则管不到。
@@ -1070,8 +1070,8 @@ def count_skipped(title, s, state):
 
 
 def check_count(tok, q, m0, dry, state):
-    """每季第一次播放（核对无误后）：比较其他平台同一集的弹幕数，选中的不到最多那个的 1/5
-    且相差 2000 条以上，就把这一季改到弹幕最多的平台（写规则并验证）。"""
+    """每季第一次播放（核对无误后）：比较其他平台同一集的弹幕数，选中的不到最多那个的一半
+    且相差 1000 条以上，就把这一季改到弹幕最多的平台（写规则并验证）。取弹幕失败的，下次播放再比。"""
     title, s, e = parse_query(q)
     hk = f"cnt|{core(title)}|{s}"
     cur_pl = plat_of(m0.get("episodeTitle"))
@@ -1104,6 +1104,7 @@ def check_count(tok, q, m0, dry, state):
         cur_n = comment_count(tok, m0["cid"])
     except Exception as ex:
         print(f"{now_s()} 弹幕数 {q}：取当前弹幕失败 {ex}", flush=True)
+        state["handled"].pop(hk, None)
         return
     counts = {}
     for pl, (c, eps, k) in others.items():
@@ -1111,12 +1112,13 @@ def check_count(tok, q, m0, dry, state):
             counts[pl] = comment_count(tok, eps[k - 1]["episodeId"])
         except Exception as ex:
             print(f"{now_s()} 弹幕数 {q}：{pl} 取弹幕失败 {ex}", flush=True)
+            state["handled"].pop(hk, None)
     print(f"{now_s()} 弹幕数 {q}：当前 {cur_pl} {cur_n}；" + "、".join(f"{p} {n}" for p, n in counts.items()), flush=True)
     if not counts:
         return
     pl = max(counts, key=counts.get)
     best = counts[pl]
-    if best < 5 * max(cur_n, 1) or best - cur_n < 2000:
+    if best < 2 * max(cur_n, 1) or best - cur_n < 1000:
         return
     c, eps, _ = others[pl]
     tgt = re.sub(r"\s*from\s+\S+\s*$", "", c["animeTitle"]).strip()

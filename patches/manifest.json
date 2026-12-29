@@ -144,6 +144,30 @@
           "upstream_version": "1.22.5"
         }
       }
+    },
+    "dandan-api.js": {
+      "label": "选源",
+      "dir": "apis",
+      "impact": "容易选到弹幕很少的平台（PLATFORM_ORDER 只有第一个平台起作用，搜索列表按来源排）",
+      "compatible": {},
+      "variants": {
+        "a97dfb89d9bbdc46c7c06dee78b09ed51b09dd4bec9513604114b62856ece22a": {
+          "file": "dandan-api/a97dfb89d9bb.js",
+          "upstream_version": "1.23.0"
+        },
+        "5f86c219c0fd65dbc1b64c925a16816d1e9c8d96d34241f34a96f82d3ac07326": {
+          "file": "dandan-api/5f86c219c0fd.js",
+          "upstream_version": "1.22.5"
+        },
+        "d6b032006ed0b6f2c1bc9189411062882eb8dbbb2dc963c6c6aa70c628d780b9": {
+          "file": "dandan-api/d6b032006ed0.js",
+          "upstream_version": "1.22.5"
+        },
+        "47290b48672b5ff6016277e61e32d8c168c86bfb05f43c6151a331eab578e56c": {
+          "file": "dandan-api/47290b48672b.js",
+          "upstream_version": "1.22.4"
+        }
+      }
     }
   }
 }

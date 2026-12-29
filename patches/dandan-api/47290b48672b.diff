@@ -1,0 +1,130 @@
+--- a/danmu_api/apis/dandan-api.js
++++ b/danmu_api/apis/dandan-api.js
+@@ -2446,7 +2446,9 @@
+              bestRes = {
+                 anime: anime,
+                 episode: matchedEpisode,
+-                score: currentScore
++                score: currentScore,
++                // [选源补丁] 记下是否真的命中这一轮要找的平台
++                platformHit: !platform || platformScore > 0 || isPreferredAnime
+             };
+         }
+ 
+@@ -2488,7 +2490,7 @@
+     return { resEpisode: null, resAnime: null, candidates, seasonTrail: bestRes.seasonTrail };
+   }
+ 
+-  return { resEpisode: bestRes.episode, resAnime: bestRes.anime, candidates, matchOrigin: bestRes.matchOrigin || 'direct', seasonTrail: bestRes.seasonTrail };
++  return { resEpisode: bestRes.episode, resAnime: bestRes.anime, candidates, matchOrigin: bestRes.matchOrigin || 'direct', seasonTrail: bestRes.seasonTrail, platformHit: bestRes.platformHit };
+ }
+ 
+ export async function fallbackMatchAniAndEp(searchData, req, season, episode, year, title, resEpisode, resAnime, offsets, detailStore = null, preference = null) {
+@@ -2736,6 +2738,16 @@
+   return searchUrl;
+ }
+ 
++// [选源补丁] 同一部剧在不同平台的条目：标题（含季、年份）相同，只有【类型】和来源不同
++function sameTitleKey(anime) {
++  return String(anime?.animeTitle || '').split('【')[0].trim();
++}
++
++// [选源补丁] 动漫库（弹弹play / 巴哈姆特 / Animeko）的条目不参与换平台：动漫在这些库里通常比视频平台的版本更全
++function isAnimeLibraryEntry(anime) {
++  return /dandan|bahamut|animeko/i.test(`${anime?.source || ''} ${String(anime?.animeTitle || '').split(/\sfrom\s/).pop()}`);
++}
++
+ async function selectAnimeMatch({ season, episode, year, searchData, title, req, dynamicPlatformOrder, preferAnimeId, offsets, detailStore, preference }) {
+   const hasTitlePreference = Boolean(preference);
+   const seasonCandidates = candidatesForRequestedSeason(searchData.animes, season);
+@@ -2760,20 +2772,35 @@
+   }
+ 
+   const platformAttempts = [];
++  // [选源补丁] 多集剧固定加 100 分，平台得 0 分的候选也会当作"命中第一个平台"返回，PLATFORM_ORDER 后面的平台没有机会。
++  // 这种结果先留着，再到同名同年的条目里按 PLATFORM_ORDER 往下找，找到就换平台，找不到仍用它；不会换成别的剧或别的年份
++  let offPlatform = null;
+   for (const exactOnly of (preference && hasSeasonEpisode(season, episode) ? [true, false] : [false])) {
+     for (const platform of dynamicPlatformOrder) {
++      if (offPlatform && !platform) continue;
++      const matchData = offPlatform
++        ? { ...directData, animes: directData.animes.filter(anime => sameTitleKey(anime) === sameTitleKey(offPlatform.resAnime)) }
++        : directData;
+       const matched = await matchAniAndEp(
+-        season, episode, year, directData, title, req, platform, preferAnimeId, offsets, detailStore, hasTitlePreference, exactOnly
++        season, episode, year, matchData, title, req, platform, preferAnimeId, offsets, detailStore, hasTitlePreference, exactOnly
+       );
+       platformAttempts.push({
+         platform: platform || '默认',
+         selected: Boolean(matched.resAnime),
+         candidates: matched.candidates || [],
+       });
++      if (matched.resAnime && platform && matched.platformHit === false && !isAnimeLibraryEntry(matched.resAnime)) {
++        offPlatform = offPlatform || matched;
++        continue;
++      }
+       if (matched.resAnime) {
+         log("info", `[system] [match] Found match with platform: ${platform || 'default'}`);
+         return { ...matched, spilloverMatched: false, platformAttempts, matchOrigin: matched.matchOrigin || 'direct' };
+       }
++    }
++    if (offPlatform) {
++      log("info", "[system] [match] Found match with platform: default");
++      return { ...offPlatform, spilloverMatched: false, platformAttempts, matchOrigin: offPlatform.matchOrigin || 'direct' };
+     }
+   }
+ 
+@@ -3691,6 +3718,41 @@
+ }
+ 
+ // Extracted function for GET /api/v2/search/episodes
++// [选源补丁] 播放器按"剧名+集数"搜索时通常取第一条，原版按来源顺序返回，第一条可能是别的剧，也可能是弹幕很少的平台（如咪咕）。
++// ① 剧名和搜索词完全一致的排前面，其次是以搜索词开头的（续作、分季），其余在后；
++// ② 同名同年的条目之间按 PLATFORM_ORDER 重排，只在它们原来占的位置里互换；动漫库的条目不动
++function orderEpisodeSearchResults(animes, keyword, getEpisodePlatforms) {
++  if (animes.length < 2) return animes;
++  const plain = text => String(text || '').toLowerCase().replace(/[\s·・:：,，.。!！?？\-—_~～'"“”‘’《》]+/g, '');
++  const wanted = plain(keyword);
++  const closeness = anime => {
++    const name = plain(sameTitleKey(anime).replace(/\(\d{4}\)\s*$/, ''));
++    if (!wanted || name === wanted || name.replace(/(第[一1]季|season1|s0?1)$/, '') === wanted) return 0;
++    return name.startsWith(wanted) ? 1 : 2;
++  };
++  const platforms = globals.platformOrderArr.filter(Boolean);
++  const rankOf = anime => {
++    const tags = [...new Set(getEpisodePlatforms(anime))];
++    const rank = platforms.findIndex(platform => tags.some(tag => scoreAnimePlatform(anime, platform, tag) > 0));
++    return rank < 0 ? platforms.length : rank;
++  };
++  const ordered = animes.map((anime, index) => ({ anime, index, closeness: closeness(anime) }))
++    .sort((left, right) => left.closeness - right.closeness || left.index - right.index)
++    .map(item => item.anime);
++  const groups = new Map();
++  ordered.forEach((anime, index) => {
++    if (isAnimeLibraryEntry(anime)) return;
++    const key = sameTitleKey(anime);
++    if (!groups.has(key)) groups.set(key, []);
++    groups.get(key).push({ anime, index, rank: rankOf(anime) });
++  });
++  for (const group of groups.values()) {
++    const sorted = [...group].sort((left, right) => left.rank - right.rank || left.index - right.index);
++    group.forEach(({ index }, position) => { ordered[index] = sorted[position].anime; });
++  }
++  return ordered;
++}
++
+ export async function searchEpisodes(url) {
+   let anime = url.searchParams.get("anime");
+   const episode = url.searchParams.get("episode") || "";
+@@ -3797,8 +3859,9 @@
+     }
+   }
+ 
+-  const resultAnimes = orderSearchResults([...results.keys()], preference,
+-    item => results.get(item).episodes.map(ep => extractEpisodeTitle(ep.episodeTitle))).map(item => results.get(item));
++  const episodePlatforms = item => results.get(item).episodes.map(ep => extractEpisodeTitle(ep.episodeTitle));
++  const resultAnimes = orderSearchResults(orderEpisodeSearchResults([...results.keys()], anime, episodePlatforms), preference,
++    episodePlatforms).map(item => results.get(item));
+   // 命中的集标题让用户直接看到请求的集数对应到哪些平台的哪一集，最多展示 5 条
+   const matchedEpisodeTitles = [];
+   for (const item of resultAnimes) {
