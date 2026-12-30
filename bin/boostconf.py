@@ -185,6 +185,12 @@ _NPM_IP = re.compile(r"\[Client ([0-9a-fA-F:.]+)\]")
 _LEAD_IP = re.compile(r"^([0-9a-fA-F:.]+) ")
 _D_URL = re.compile(r"^(\S+) .*\[server\] request url: \"?([^\"\s]+)")
 _D_IP = re.compile(r"\[server\] client ip: (\S+)")
+RENUM = re.compile(r"\[编号补丁\] 弹幕编号 (\d+) 改为 (\d+|无)")
+
+
+def renumber(path, old, new):
+    """编号补丁把播放器"上一集编号 + 1"换成了真正的下一集：路径里也换成实际给出的编号；没有下一集时去掉编号。"""
+    return re.sub(rf"(/api/v2/comment/){old}(?=$|[?/])", r"\g<1>" + ("" if new == "无" else new), path)
 
 
 def _parse_access_line(line):
@@ -230,6 +236,12 @@ def _docker_requests(minutes):
                 continue
             pending = [ts, u.path + ("?" + u.query if u.query else ""), "", ""]
             out.append(pending)
+            continue
+        m = RENUM.search(line)
+        if m:
+            row = next((x for x in reversed(out) if f"/api/v2/comment/{m.group(1)}" in x[1]), None)
+            if row:
+                row[1] = renumber(row[1], *m.groups())
             continue
         m = _D_IP.search(line)
         if m and pending is not None and not pending[2]:

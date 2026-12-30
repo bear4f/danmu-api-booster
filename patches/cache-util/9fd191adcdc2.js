@@ -672,9 +672,10 @@ export function setFormattedCommentCache(videoUrl, formatKey, result, options = 
 }
 
 // 清理计数器时也要保留仍被索引或详情引用的 ID 上界。
-export function getEpisodeIdFloor() {
+export function getEpisodeIdFloor(visit = null) {
     let maxId = 10001;
     const include = episode => {
+        visit?.(episode); // [编号补丁] 顺便收集在用的编号
         if (Number.isSafeInteger(episode?.id) && episode.id >= 0) maxId = Math.max(maxId, episode.id);
     };
     const includeDetails = details => {
@@ -704,8 +705,26 @@ export function addEpisode(url, title) {
     return allocateEpisode(url, title);
 }
 
+// [编号补丁] 播放器点"下一集"是把当前编号加 1 去要弹幕。原版编号全局递增，连载剧后来更新的集会隔着别的剧编号，
+// 加 1 就拿到了别的剧的弹幕。所以新的集优先接着上一集的编号往下排；接不上（或整部是新的）就另起一段，
+// 并和前面隔开 EPISODE_ID_GAP 个空号，留给前面那部剧以后更新用
+const EPISODE_ID_GAP = 100;
+function pickEpisodeId(url, previousId, numbering) {
+    if (!numbering.used) {
+        numbering.used = new Map();
+        getEpisodeIdFloor(episode => { if (episode) numbering.used.set(episode.id, episode.url); });
+    }
+    const { used, batch } = numbering;
+    let id = previousId + 1;
+    // 上一集后面那个编号没人用，或者就是同一个播放地址（只是改了标题），都可以接着用
+    const free = previousId > 0 && !batch.has(id) && (!used.has(id) || used.get(id) === url);
+    if (!free) id = globals.episodeNum + 1 + (globals.episodeNum > 10001 ? EPISODE_ID_GAP : 0);
+    used.set(id, url);
+    return id;
+}
+
 // 添加元素到 episodeIds：检查 url 是否存在，若不存在则以自增 id 添加
-function allocateEpisode(url, title) {
+function allocateEpisode(url, title, previousId = 0, numbering = null) {
     // 检查是否已存在相同的 url 和 title
     const existingEpisode = globals.episodeIds.find(episode => episode.url === url && episode.title === title);
     if (existingEpisode) {
@@ -717,9 +736,9 @@ function allocateEpisode(url, title) {
         return existingEpisode; // 返回已存在的 episode
     }
 
-    const nextId = globals.episodeNum + 1;
+    const nextId = numbering ? pickEpisodeId(url, previousId, numbering) : globals.episodeNum + 1;
     if (!Number.isSafeInteger(nextId) || nextId >= Number.MAX_SAFE_INTEGER) throw new Error('剧集 ID 超出安全范围，请清理剧集缓存后重试');
-    globals.episodeNum = nextId;
+    globals.episodeNum = Math.max(globals.episodeNum, nextId);
     const newEpisode = { id: nextId, url: url, title: title };
 
     // 添加新对象
@@ -840,10 +859,12 @@ export function addAnime(anime, detailStore = null) {
         previousEpisodeNum = globals.episodeNum; // 分配失败不能回退到既有引用上界以下。
         // 同步批次内部自增，避免每集重复扫描全部引用。
         const newLinks = [];
+        const numbering = { used: null, batch: new Set() }; // [编号补丁]
         anime.links.forEach(link => {
             if (link.url) {
-                const episode = allocateEpisode(link.url, link.title);
+                const episode = allocateEpisode(link.url, link.title, newLinks.at(-1)?.id, numbering);
                 if (episode) {
+                    numbering.batch.add(episode.id);
                     newLinks.push(episode); // 仅添加成功添加的 episode
                 }
             } else {

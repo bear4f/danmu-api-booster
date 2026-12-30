@@ -4745,11 +4745,63 @@ function findUnsafeCommentTarget(targetUrl) {
 }
 
 // Extracted function for GET /api/v2/comment/:commentId
+// [编号补丁] 播放器点"下一集"是把当前弹幕编号加 1，不看剧集列表。连载剧后来更新的集编号接不上，加 1 就成了别的剧。
+// 这里看这个播放器刚打开的是哪部剧（没有就看它上一次拿的是哪部剧的弹幕）：要的编号不在这部剧里、又正好紧跟在它某一集后面，
+// 就换成这部剧真正的下一集；这部剧还没有下一集时返回 null（宁可没有弹幕，也不给别的剧的）。其余情况原样返回
+const lastCommentByClient = new Map();
+const NEXT_EPISODE_MAX_STEP = 5;
+function correctNextEpisodeId(commentId, clientIp) {
+  // 本机和容器网桥来的是脚本，它们按列表取编号，不会加 1
+  if (!clientIp || clientIp === 'unknown' || !Number.isSafeInteger(commentId) || /^(?:::1$|127\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(clientIp)) return commentId;
+  const now = Date.now();
+  const holds = (anime, id) => Array.isArray(anime?.links) && anime.links.some(link => link?.id === id);
+  let current = null;
+  let decided = false;
+  let lastPick = 0;
+  const opened = new Set();
+  for (let index = globals.reqRecords.length - 1; index >= 0; index--) {
+    const record = globals.reqRecords[index];
+    if (record?.clientIp !== clientIp) continue;
+    const kind = String(record.interface || '').match(/^\/api\/v2\/(bangumi\/([^/?]+)|match|search)/);
+    if (!kind) continue;
+    const time = Date.parse(record.timestamp) || 0;
+    lastPick = Math.max(lastPick, time);
+    if (now - time > 600_000) break;
+    if (kind[2]) opened.add(decodeURIComponent(kind[2]));
+    if (!decided && now - time <= 120_000) current = kind[2] ? resolveAnimeById(decodeURIComponent(kind[2])) : null;
+    decided = true;
+  }
+  const last = lastCommentByClient.get(clientIp);
+  if (!current && last && last.time > lastPick && now - last.time <= 6 * 3600_000) current = resolveAnimeById(last.animeId);
+  const owners = globals.animes.filter(anime => holds(anime, commentId));
+  const remember = animeId => {
+    if (animeId === undefined) return;
+    lastCommentByClient.delete(clientIp);
+    lastCommentByClient.set(clientIp, { animeId, time: now });
+    if (lastCommentByClient.size > 200) lastCommentByClient.delete(lastCommentByClient.keys().next().value);
+  };
+  if (current && !holds(current, commentId) && !owners.some(anime => opened.has(String(anime.animeId)) || opened.has(String(anime.bangumiId)))) {
+    const episodes = globals.enableAnimeEpisodeFilter ? filterEpisodesByTitle(current.links || []) : (current.links || []);
+    for (let step = 1; step <= NEXT_EPISODE_MAX_STEP; step++) {
+      const index = episodes.findIndex(link => link?.id === commentId - step);
+      if (index < 0) continue;
+      const target = episodes[index + step]?.id ?? null;
+      log("info", `[编号补丁] 弹幕编号 ${commentId} 改为 ${target ?? '无'}：${current.animeTitle} ${episodes[index + step]?.title ?? '还没有下一集'}`);
+      remember(current.animeId);
+      return target;
+    }
+  }
+  remember((current && holds(current, commentId) ? current : owners.at(-1))?.animeId);
+  return commentId;
+}
+
 export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false, probeOnly = false, cacheState = null) {
   const cacheEpoch = getCommentCacheEpoch();
   const phase = createPhaseTimer();
   markStepActive('弹幕·资源定位');
-  const commentId = parseInt(path.split("/").pop());
+  // [编号补丁] 播放器按"编号加 1"要下一集时，换成这部剧真正的下一集
+  const commentId = correctNextEpisodeId(parseInt(path.split("/").pop()), probeOnly ? null : clientIp);
+  if (commentId === null) return jsonResponse({ count: 0, comments: [] }, 404);
   let animeTitle = findAnimeTitleById(commentId);
   let url = findUrlById(commentId);
   let title = findTitleById(commentId);
