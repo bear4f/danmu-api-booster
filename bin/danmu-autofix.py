@@ -361,6 +361,11 @@ def read_events(minutes):
             fm = re.search(r'Target failed for "(.+?)", falling back', msg)
             if fm:
                 FAILED_RULES.add(fm.group(1).strip())
+        elif "[编号补丁]" in msg:
+            rn = bc.RENUM.search(msg)
+            e = rn and next((x for x in reversed(events) if x["path"].endswith(f"/api/v2/comment/{rn.group(1)}")), None)
+            if e:
+                e["path"] = bc.renumber(e["path"], *rn.groups())
         elif "[LogVar-API] comment title... " in msg:
             title = msg.split("comment title... ", 1)[1].strip()
             for e in reversed(events):
