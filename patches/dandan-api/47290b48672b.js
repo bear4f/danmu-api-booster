@@ -568,6 +568,8 @@ async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, r
 
 // Extracted function for GET /api/v2/search/anime
 export async function searchAnime(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false, preference = resolveTitlePreference(url.searchParams.get('keyword'), undefined, parseOptionalNumber(url.searchParams.get('season'))), matchCacheFallback = null, recoveryOnly = false) {
+  // [弹幕数补丁] 播放器直接搜索（只传了网址）时，列表按弹幕数排；程序内部搜索不走这里
+  if (arguments.length === 1) return searchAnimeByDanmuCount(url);
   // 单次搜索请求内启用 HTTP 响应复用缓存: 作为各源通用的请求级复用安全网, 借助 AsyncLocalStorage 做请求级隔离
   if (httpCacheContext.getStore()) {
     return searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback, recoveryOnly);
@@ -3875,19 +3877,22 @@ async function recoverNumberedMatch(attempt, request, req, recoveryTicket) {
 }
 
 // Extracted function for GET /api/v2/search/episodes
+// [选源补丁] 条目名和搜索词有多接近：0 完全一致，1 同一部剧的各季，2 以搜索词开头的衍生条目，3 其他
+function titleCloseness(anime, keyword) {
+  const plain = text => String(text || '').toLowerCase().replace(/[\s·・:：,，.。!！?？\-—_~～'"“”‘’《》]+/g, '');
+  const wanted = plain(keyword);
+  const name = plain(String(anime?.animeTitle || '').split('【')[0].replace(/\(\d{4}\)\s*$/, ''));
+  if (!wanted || name === wanted || name.replace(/(第[一1]季|season1|s0?1)$/, '') === wanted) return 0;
+  if (!name.startsWith(wanted)) return 3;
+  return /^(?:第[\d一二三四五六七八九十]+季|season\d+|s\d+|\d{1,2}|20\d{2})$/.test(name.slice(wanted.length)) ? 1 : 2;
+}
+
 // [选源补丁] 播放器按"剧名+集数"搜索时通常取第一条，原版按来源顺序返回，第一条可能是别的剧，也可能是弹幕很少的平台（如咪咕）。
 // ① 剧名和搜索词完全一致的排前面，其次是各季，再次是以搜索词开头的（加长版、纯享版等衍生条目），其余在后；
 // ② 同名同年的条目之间按 PLATFORM_ORDER 重排，只在它们原来占的位置里互换；动漫库的条目不动
 function orderEpisodeSearchResults(animes, keyword, episode, getEpisodes) {
   if (animes.length < 2) return animes;
-  const plain = text => String(text || '').toLowerCase().replace(/[\s·・:：,，.。!！?？\-—_~～'"“”‘’《》]+/g, '');
-  const wanted = plain(keyword);
-  const closeness = anime => {
-    const name = plain(String(anime?.animeTitle || '').split('【')[0].replace(/\(\d{4}\)\s*$/, ''));
-    if (!wanted || name === wanted || name.replace(/(第[一1]季|season1|s0?1)$/, '') === wanted) return 0;
-    if (!name.startsWith(wanted)) return 3;
-    return /^(?:第[\d一二三四五六七八九十]+季|season\d+|s\d+|\d{1,2}|20\d{2})$/.test(name.slice(wanted.length)) ? 1 : 2;
-  };
+  const closeness = anime => titleCloseness(anime, keyword);
   const platforms = globals.platformOrderArr.filter(Boolean);
   const rankOf = anime => {
     const episodes = getEpisodes(anime);
@@ -3912,6 +3917,157 @@ function orderEpisodeSearchResults(animes, keyword, episode, getEpisodes) {
     group.forEach(({ index }, position) => { ordered[index] = sorted[position].anime; });
   }
   return ordered;
+}
+
+// [弹幕数补丁] 搜索列表原来按来源排，弹幕很少的平台（如咪咕）可能排在最前面，手动选剧时容易选到。
+// 这里估算各平台同一集的弹幕数，同名同季同年的条目从多到少排，只在它们原来占的位置里互换。
+// 估算办法：弹幕是按时间分段存的，均匀抽几段取原始条数，按比例推算整集。不拉整集：芒果一集要 10 秒以上，几个平台一起处理还很占内存。
+// 最多等 DANMU_COUNT_WAIT_MS（搜索本身已经慢的，再少等一些），没量完的在后台继续，下次搜索时用上。
+const DANMU_COUNT_WAIT_MS = 4000;
+const DANMU_COUNT_TTL_MS = 12 * 3600_000;
+const DANMU_COUNT_RETRY_MS = 10 * 60_000; // 没拿到弹幕的（可能是平台一时出错），10 分钟后再量
+const DANMU_COUNT_MAX = 8;                // 一次搜索最多量几个
+const DANMU_COUNT_PARALLEL = 4;           // 同时量几个
+const DANMU_COUNT_SAMPLES = 4;            // 每集抽几段
+const danmuCounts = new Map();
+const danmuCounting = new Map();
+const danmuCountWaiting = [];
+let danmuCountRunning = 0;
+
+function knownDanmuCount(key) {
+  const known = danmuCounts.get(key);
+  if (!known) return null;
+  return Date.now() - known.time < (known.count > 0 ? DANMU_COUNT_TTL_MS : DANMU_COUNT_RETRY_MS) ? known.count : null;
+}
+
+function danmuCountSource(url, platform) {
+  const hosts = [['.qq.com', 'tencent'], ['.iqiyi.com', 'iqiyi'], ['.mgtv.com', 'imgo'], ['.bilibili.com', 'bilibili'], ['.youku.com', 'youku'],
+    ['.miguvideo.com', 'migu'], ['.sohu.com', 'sohu'], ['.le.com', 'leshi']];
+  if (/^https?:/i.test(url)) return { id: url, key: hosts.find(([host]) => url.includes(host))?.[1] || platform };
+  const prefixed = url.match(/^([a-z0-9]+):(.+)$/i);
+  return prefixed && getSourceByKey(prefixed[1]) ? { id: prefixed[2], key: prefixed[1] } : { id: url, key: platform };
+}
+
+// 估算一集的弹幕数；看不出来的返回 null
+async function estimateDanmuCount(url, platform) {
+  let total = null;
+  for (const part of String(url || '').split(MERGE_DELIMITER)) {
+    const { id, key } = danmuCountSource(stripLinkOffset(part).cleanUrl, platform);
+    const source = key === 'local' ? null : getSourceByKey(key);
+    if (!source?.getEpisodeDanmuSegments || findUnsafeCommentTarget(id)) continue;
+    const list = await sourceLogContext.run(key, () => source.getEpisodeDanmuSegments(id));
+    // B 站固定列出 100 段，超过片长的是空的，不能抽
+    const segments = (list?.segmentList || []).filter(segment => segment.channel !== 'creator' && !(list.duration > 0 && Number(segment.segment_start) >= list.duration));
+    const picked = segments.length <= DANMU_COUNT_SAMPLES + 1 ? segments
+      : Array.from({ length: DANMU_COUNT_SAMPLES }, (_, index) => segments[Math.floor((index + 0.5) * segments.length / DANMU_COUNT_SAMPLES)]);
+    const sizes = (await Promise.allSettled(picked.map(segment => sourceLogContext.run(key, () => source.getEpisodeSegmentDanmu(segment)))))
+      .filter(item => item.status === 'fulfilled' && Array.isArray(item.value)).map(item => item.value.length);
+    if (sizes.length) total = (total ?? 0) + Math.round(sizes.reduce((sum, size) => sum + size, 0) / sizes.length * segments.length);
+  }
+  return total;
+}
+
+function measureDanmuCount({ key, url, platform }) {
+  if (danmuCounting.has(key)) return danmuCounting.get(key);
+  const task = (async () => {
+    if (danmuCountRunning >= DANMU_COUNT_PARALLEL) await new Promise(resolve => danmuCountWaiting.push(resolve));
+    else danmuCountRunning++;
+    let count = 0;
+    const startedAt = Date.now();
+    try {
+      count = (await estimateDanmuCount(url, platform)) ?? 0;
+    } catch (error) {
+      log('warn', `[弹幕数补丁] ${key} 取弹幕失败：${error?.message || error}`);
+    } finally {
+      const next = danmuCountWaiting.shift();
+      if (next) next(); else danmuCountRunning--;
+      danmuCounting.delete(key);
+      danmuCounts.delete(key);
+      danmuCounts.set(key, { count, time: Date.now() });
+      log('info', `[弹幕数补丁] ${key} 约 ${count} 条，用时 ${Date.now() - startedAt} 毫秒`);
+      if (danmuCounts.size > 2000) danmuCounts.delete(danmuCounts.keys().next().value);
+    }
+  })();
+  danmuCounting.set(key, task);
+  return task;
+}
+
+// booster.conf 的 COUNT_CHECK_SKIP（你指定了平台的剧），由宿主机脚本写到配置目录
+let danmuCountSkip = { time: 0, titles: [] };
+async function danmuCountSkipped(title) {
+  if (Date.now() - danmuCountSkip.time > 60_000) {
+    let titles = [];
+    try {
+      const { readFile } = await import('node:fs/promises');
+      titles = (await readFile(new URL('../../config/danmu-count-skip.txt', import.meta.url), 'utf8')).split('\n').filter(line => line.trim()).map(line => titleIdentity(line).base);
+    } catch { /* 没有这个文件就是没有要跳过的 */ }
+    danmuCountSkip = { time: Date.now(), titles };
+  }
+  return danmuCountSkip.titles.includes(titleIdentity(title).base);
+}
+
+async function orderByDanmuCount(animes, keyword, getEpisodes, preference, exactEpisode = false, waitMs = DANMU_COUNT_WAIT_MS) {
+  if (!Array.isArray(animes) || animes.length < 2) return animes;
+  const groups = new Map();
+  for (const [index, anime] of animes.entries()) {
+    if (titleCloseness(anime, keyword) > 1 || preference?.matches(anime) || await danmuCountSkipped(anime.animeTitle)) continue;
+    const links = getEpisodes(anime) || [];
+    const episodes = globals.enableAnimeEpisodeFilter ? filterEpisodesByTitle(links) : links;
+    if (!episodes.length) continue;
+    const key = sameTitleKey(anime);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ index, anime, episodes, platform: extractEpisodeTitle(episodes[0].title || '') || String(anime.source || '') });
+  }
+  const jobs = [];
+  const measured = [];
+  for (const [title, group] of groups) {
+    if (new Set(group.map(item => item.platform)).size < 2) continue;
+    // 比同一集：各平台都有的集号里取第 2 个（首集常有先导片、弹幕也偏多）；都看不出集号的（电影、按日期分期的综艺）按位置取
+    const numbers = group.map(item => new Map(item.episodes.map(link => [titleEpisodeNumber(link.title), link]).reverse()));
+    const shared = [...numbers[0].keys()].filter(number => number !== null && numbers.every(map => map.has(number))).sort((a, b) => a - b);
+    const number = shared[1] ?? shared[0];
+    const film = group.every(item => /电影/.test(item.anime.typeDescription || '') || (!exactEpisode && item.episodes.length === 1));
+    if (!film && number === undefined && (exactEpisode || numbers.some(map => [...map.keys()].some(key => key !== null)))) continue;
+    for (const [position, item] of group.entries()) {
+      const link = film ? item.episodes[0]
+        : number === undefined ? item.episodes[Math.min(1, item.episodes.length - 1)] : numbers[position].get(number);
+      item.key = `${title}|${film ? '电影' : number ?? '-'}|${item.platform}`;
+      if (knownDanmuCount(item.key) === null && !jobs.some(job => job.key === item.key) && jobs.length < DANMU_COUNT_MAX) jobs.push({ key: item.key, url: link.url, platform: item.platform });
+    }
+    measured.push(group);
+  }
+  if (jobs.length) {
+    let timer;
+    await Promise.race([
+      Promise.all(jobs.map(job => measureDanmuCount(job))),
+      new Promise(resolve => { timer = setTimeout(resolve, waitMs); }),
+    ]);
+    clearTimeout(timer);
+  }
+  const ordered = [...animes];
+  for (const group of measured) {
+    const known = group.map(item => ({ ...item, count: knownDanmuCount(item.key) })).filter(item => item.count !== null);
+    const sorted = [...known].sort((left, right) => right.count - left.count || left.index - right.index);
+    known.forEach(({ index }, position) => { ordered[index] = sorted[position].anime; });
+    if (sorted.length > 1) log('info', `[弹幕数补丁] ${sorted[0].anime.animeTitle.split('【')[0]}：${[...new Set(sorted.map(item => `${item.platform} ${item.count}`))].join('、')}`);
+  }
+  return ordered;
+}
+
+async function searchAnimeByDanmuCount(url) {
+  const startedAt = Date.now();
+  const response = await searchAnime(url, null);
+  const waitMs = Math.max(1000, Math.min(DANMU_COUNT_WAIT_MS, 8000 - (Date.now() - startedAt)));
+  try {
+    if (response.status !== 200) return response;
+    const data = await response.clone().json();
+    const keyword = url.searchParams.get('keyword') || '';
+    const animes = await orderByDanmuCount(data.animes, keyword, anime => resolveAnimeById(anime.animeId)?.links, resolveTitlePreference(keyword), false, waitMs);
+    return animes === data.animes ? response : jsonResponse({ ...data, animes });
+  } catch (error) {
+    log('warn', `[弹幕数补丁] 按弹幕数排序失败，用原来的顺序：${error?.message || error}`);
+    return response;
+  }
 }
 
 export async function searchEpisodes(url) {
@@ -4021,8 +4177,12 @@ export async function searchEpisodes(url) {
   }
 
   const episodePlatforms = item => results.get(item).episodes.map(ep => extractEpisodeTitle(ep.episodeTitle));
-  const resultAnimes = orderSearchResults(orderEpisodeSearchResults([...results.keys()], anime, episode, item => results.get(item).episodes), preference,
-    episodePlatforms).map(item => results.get(item));
+  const orderedItems = orderSearchResults(orderEpisodeSearchResults([...results.keys()], anime, episode, item => results.get(item).episodes), preference,
+    episodePlatforms);
+  // [弹幕数补丁] 再按各平台这一集的实际弹幕数排
+  const resultAnimes = (await orderByDanmuCount(orderedItems, anime,
+    item => results.get(item).episodes.map(ep => ({ url: ep.url, title: ep.episodeTitle })), preference, /^\d+$/.test(episode)))
+    .map(item => results.get(item));
   // 命中的集标题让用户直接看到请求的集数对应到哪些平台的哪一集，最多展示 5 条
   const matchedEpisodeTitles = [];
   for (const item of resultAnimes) {

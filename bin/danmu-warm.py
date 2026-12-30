@@ -178,6 +178,26 @@ def collect_usage(st):
         log(f"read docker logs failed: {e}")
 
 
+def write_count_skip():
+    """把 COUNT_CHECK_SKIP（你指定了平台的剧）写到容器能读到的配置目录：搜索列表按弹幕数排序时跳过它们。"""
+    path = os.path.join(os.path.dirname(ENV), "danmu-count-skip.txt")
+    text = "\n".join(x.strip() for x in re.split(r"[,，;；]", bc.C["COUNT_CHECK_SKIP"]) if x.strip())
+    text = text + "\n" if text else ""
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = f.read()
+        except FileNotFoundError:
+            old = ""
+        if text != old:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(path + ".tmp", 0o644)
+            os.replace(path + ".tmp", path)
+    except OSError as e:
+        log(f"写 danmu-count-skip.txt 失败: {e}")
+
+
 def search_cache_minutes():
     try:
         with open(ENV) as f:
@@ -249,6 +269,7 @@ def main():
             os.replace(tmp, PF_STATE)
             time.sleep(5)
         return
+    write_count_skip()
     st = load_state()
     collect_usage(st)
     save_state(st)
